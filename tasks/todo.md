@@ -157,7 +157,13 @@ Contrainte : écriture DB bloquée en local par la sécurité → TOUTE ingestio
 - [x] Ranking simulé sur données réelles : top 15 100% pertinent, corroboration OK
       (SPR 5 sources, Hormuz tier-0.33 remontés 3×) — logique hybride validée
 - [x] Fix STEO : balance ancrée sur le mois courant (104.9/104.8 → +0.1) et non 2027
-- [ ] (optionnel, besoin d'yeux sur le rendu) polish visuel ; merge du doublon SPR cluster
+- [x] QA visuelle headless (gstack browse) sur la prod : 0 erreur console, ribbon 4 /
+      panneaux 5 / board risque 5 / 48 cartes / 14 badges corroboration. Screenshot OK.
+- [x] Polish : cartes texte denses quand pas d'image (43/48) — lecture type desk
+- [x] Sécurité (2 tours de revue auto) : domaine par frontière, clé EIA non loggée,
+      hrefs http-only (safeUrl), background-image url() échappé — tout corrigé & poussé
+- [ ] (reste, besoin de ton retour) merge du doublon SPR cluster ; éventuels ajustements
+      de pondération du scoring selon ce que TU juges pertinent à l'usage
 
 ## À NE PAS FAIRE (rappel)
 - Pas d'auth / déploiement
