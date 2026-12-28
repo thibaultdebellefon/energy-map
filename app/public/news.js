@@ -41,7 +41,7 @@
   }
 
   const safeImg = (u) => (typeof u === "string" &&
-    /^https?:\/\/[^\s"'()<>]+$/.test(u)) ? u : null;
+    /^https?:\/\/[^\s"'()<>\\]+$/.test(u)) ? u : null;
   // Only ever emit http/https hrefs — blocks javascript:/data: from feed data.
   const safeUrl = (u) => {
     try { const x = new URL(u, location.href);
@@ -407,7 +407,7 @@
       ? `<span class="nc-corr" title="${c.corr} independent outlets">✓ ${c.corr} sources</span>` : "";
     const tcl = tierClass(a._cred);
     return `<a class="nc ${img ? "" : "nc-txt"} ${a._risk ? "nc-risk" : ""}" href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">` +
-      (img ? `<div class="nc-img" style="background-image:url('${img}')"></div>` : "") +
+      (img ? `<div class="nc-img" style="background-image:url('${esc(img)}')"></div>` : "") +
       `<div class="nc-b"><div class="nc-top">` +
       `<span class="nc-dot ${tcl}" title="${esc(tierLabel(a._cred))}"></span>` +
       `<span class="nc-reg">${esc(regionLabel(a.region))}</span>${corr}` +

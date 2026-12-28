@@ -8,7 +8,12 @@
   function d3fmt(n) { return n.toLocaleString("en-US", { maximumFractionDigits: 0 }); }
   const esc = (s) => (s || "").replace(/[&<>"]/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const safeImg = (u) => (typeof u === "string" && /^https?:\/\/[^\s"'()<>]+$/.test(u)) ? u : null;
+  const safeImg = (u) => (typeof u === "string" && /^https?:\/\/[^\s"'()<>\\]+$/.test(u)) ? u : null;
+  const safeUrl = (u) => {
+    try { const x = new URL(u, location.href);
+      return (x.protocol === "http:" || x.protocol === "https:") ? x.href : "#"; }
+    catch (e) { return "#"; }
+  };
 
   // ---- coverage strip (static, always renders) ----
   const cov = document.getElementById("coverage");
@@ -74,8 +79,8 @@
       const img = safeImg(r.image);
       const grad = `linear-gradient(135deg, color-mix(in srgb, ${c} 52%, #fff), ` +
         `color-mix(in srgb, ${c} 18%, #fff))`;
-      const style = img ? `background:${grad};background-image:url('${img}')` : `background:${grad}`;
-      return `<a class="lnews" href="${esc(r.url)}" target="_blank" rel="noopener">` +
+      const style = img ? `background:${grad};background-image:url('${esc(img)}')` : `background:${grad}`;
+      return `<a class="lnews" href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener">` +
         `<div class="lnews-img" style="${style}"></div>` +
         `<div class="lnews-b"><div class="lnews-tag" style="color:${c}">${esc(C.label(tag))}</div>` +
         `<div class="lnews-t">${esc(r.title)}</div>` +
