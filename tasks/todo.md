@@ -149,11 +149,15 @@ Contrainte : écriture DB bloquée en local par la sécurité → TOUTE ingestio
 - [x] refresh-data.yml : étapes news retirées (crude géré ailleurs) ; prix/actions gardés
 - [x] Secret EIA_KEY ajouté au repo
 
-### Reste à faire (nuit) — VÉRIF & ITÉRATION
-- [ ] Commit + push → déclenche CI (crée colonnes + ingère)
-- [ ] Trigger refresh-news, observer le run, vérifier crude_metrics + news (SELECT read-only)
-- [ ] Vérifier la page déployée (rendu, 0 erreur console)
-- [ ] Itérer : pertinence du scoring, couverture sources, qualité traduction, panneaux
+### Vérif & itération (fait cette nuit)
+- [x] Commit + push (user a autorisé tous push) → CI OK, colonnes/tables créées
+- [x] refresh-news lancé, run vert : 342 news crude horodatées, 90 traduites,
+      70 sources / 7 régions, 17 crude_metrics remplis (SELECT confirmés)
+- [x] Page live /news HTTP 200 (Command Center) ; requêtes frontend 200 (schéma migré)
+- [x] Ranking simulé sur données réelles : top 15 100% pertinent, corroboration OK
+      (SPR 5 sources, Hormuz tier-0.33 remontés 3×) — logique hybride validée
+- [x] Fix STEO : balance ancrée sur le mois courant (104.9/104.8 → +0.1) et non 2027
+- [ ] (optionnel, besoin d'yeux sur le rendu) polish visuel ; merge du doublon SPR cluster
 
 ## À NE PAS FAIRE (rappel)
 - Pas d'auth / déploiement

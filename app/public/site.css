@@ -893,9 +893,8 @@ body.has-nav #app { height: calc(100vh - var(--nav-h)); }
   color: var(--ink); transition: box-shadow .16s, transform .16s, border-color .16s; }
 .nc:hover { box-shadow: var(--shadow); transform: translateY(-1px); border-color: var(--border-2); }
 .nc-risk { border-left: 3px solid var(--down); }
+.nc-txt { grid-template-columns: 1fr; }   /* no image -> dense text-only card */
 .nc-img { background: var(--bg-2) center/cover no-repeat; min-height: 96px; }
-.nc-noimg { background: linear-gradient(135deg, color-mix(in srgb, var(--oil) 32%, #fff),
-  color-mix(in srgb, var(--oil) 8%, #fff)); }
 .nc-b { padding: 11px 13px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .nc-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .nc-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
