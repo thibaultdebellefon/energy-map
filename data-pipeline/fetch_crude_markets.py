@@ -104,16 +104,24 @@ def _eia_series(sid: str, key: str):
     return clean or None
 
 
-def _eia_metric(metric, label, sid, unit, key):
+def _eia_metric(metric, label, sid, unit, key, prefer_month=None):
     s = _eia_series(sid, key)
     if not s or len(s) < 2:
         return None
-    value, prev = s[-1][1], s[-2][1]
+    idx = len(s) - 1
+    if prefer_month:
+        # STEO carries forecast months to end-2027; anchor on the current month
+        # so the headline value reflects now, not the forecast horizon.
+        for i, (p, _) in enumerate(s):
+            if (p or "").startswith(prefer_month):
+                idx = i
+                break
+    value, prev = s[idx][1], s[idx - 1][1]
     return {"metric": metric, "label": label, "value": round(value, 1),
             "prev_value": round(prev, 1), "change_abs": round(value - prev, 1),
             "change_pct": _pct(value, prev), "unit": unit, "asof": NOW,
-            "period": s[-1][0], "source": "EIA",
-            "meta": {"series": [[p, round(v, 1)] for p, v in s[-60:]]}}
+            "period": s[idx][0], "source": "EIA",
+            "meta": {"series": [[p, round(v, 1)] for p, v in s[max(0, idx - 59):idx + 1]]}}
 
 
 # --------------------------------------------------------------------------- #
@@ -188,11 +196,13 @@ def run() -> dict:
             r = _eia_metric(m, lbl, sid, unit, key)
             if r:
                 metrics.append(r)
-        # STEO world supply / demand balance (monthly, incl. forecast)
+        # STEO world supply / demand balance (monthly, incl. forecast). Anchor on
+        # the current month so the balance reflects now, not the forecast horizon.
+        this_month = datetime.now(timezone.utc).strftime("%Y-%m")
         sup = _eia_metric("world_supply", "World oil supply", "STEO.PAPR_WORLD.M",
-                          "Mbbl/d", key)
+                          "Mbbl/d", key, prefer_month=this_month)
         dem = _eia_metric("world_demand", "World oil demand", "STEO.PATC_WORLD.M",
-                          "Mbbl/d", key)
+                          "Mbbl/d", key, prefer_month=this_month)
         for r in (sup, dem):
             if r:
                 metrics.append(r)
