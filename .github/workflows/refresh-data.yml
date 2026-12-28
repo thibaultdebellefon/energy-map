@@ -27,23 +27,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install --quiet gdeltdoc psycopg2-binary
+        run: pip install --quiet psycopg2-binary
 
-      - name: Fetch news → Supabase (relevance-filtered, 30-day retention)
-        continue-on-error: true
-        env:
-          GDELT_MAX_RETRIES: "2"
-          GDELT_RETRY_BASE: "5"
-          GDELT_QUERY_SLEEP: "6"
-        run: python data-pipeline/fetch_news_gdelt.py --timespan 7d
-
-      - name: Fetch curated RSS news → Supabase (keyless, rubric-tagged)
-        continue-on-error: true
-        run: python data-pipeline/fetch_news_rss.py
-
-      - name: Enrich news photos via og:image (keyless)
-        continue-on-error: true
-        run: python data-pipeline/enrich_news_images.py
+      # News ingestion moved to refresh-news.yml (crude-focused command center).
 
       - name: Fetch prices → Supabase (FRED, keyless)
         continue-on-error: true

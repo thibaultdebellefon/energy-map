@@ -42,9 +42,18 @@ create index if not exists ix_price_commodity_date on price_history (commodity, 
 create table if not exists news (
   id text primary key, title text, url text not null unique, source text,
   published_date date, snippet text, commodities_tags jsonb, image text,
-  rubric text, tickers jsonb, sentiment real);
+  rubric text, tickers jsonb, sentiment real, published_at timestamptz,
+  title_en text, lang text, region text, source_tier real);
 create index if not exists ix_news_date on news (published_date desc);
 create index if not exists ix_news_rubric on news (rubric);
+create index if not exists ix_news_published_at on news (published_at desc);
+
+-- Latest-snapshot board of crude-oil market indicators (one row per metric).
+create table if not exists crude_metrics (
+  metric text primary key, label text, value double precision, unit text,
+  asof timestamptz, prev_value double precision, change_abs double precision,
+  change_pct double precision, period text, meta jsonb, source text,
+  updated_at timestamptz default now());
 
 create table if not exists export_flows (
   reporter_iso text not null, partner_iso text not null, hs_code text not null,
@@ -117,7 +126,7 @@ grant select on public.firm_series to anon, authenticated;
 
 TABLES = ["price_history", "news", "export_flows", "production", "facility",
           "companies", "company_footprint", "company_assets", "map_snapshot",
-          "company_quotes", "company_price_history"]
+          "company_quotes", "company_price_history", "crude_metrics"]
 
 
 def apply_rls(cur):

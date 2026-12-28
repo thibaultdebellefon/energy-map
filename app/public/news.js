@@ -1,246 +1,492 @@
-/* Newsroom — editorial rubrics, not a flat commodity filter. A lead story +
-   a live "price in focus" card open the page, then thematic sections:
-   Geopolitics · Deals & Contracts · Companies · Markets, each a scannable strip
-   of cards. A commodity filter stays available as a secondary lens.
-   Data: Supabase (rubric-tagged at ingestion). All external fields escaped. */
+/* Crude Oil Command Center — a live 360° desk for ONE market: crude oil.
+ *
+ * Data (all from Supabase, read live):
+ *   news          crude-tagged headlines, worldwide, English + translated
+ *   crude_metrics latest price / fundamentals / positioning indicators
+ *
+ * The backend casts a wide net; the ranking brain lives HERE so it can be tuned
+ * without a re-ingest. For each story we compute credibility (source tier),
+ * recency, importance (market-moving keywords) and corroboration (how many
+ * independent outlets carry the same event), then cluster near-duplicates and
+ * surface only the cluster leaders — the signal, not the 3000-headline noise.
+ *
+ * All external strings are escaped. Nothing here is investment advice.
+ */
 (function () {
   "use strict";
-  const C = window.COMMODITIES;
   const $ = (id) => document.getElementById(id);
   const esc = (s) => (s || "").replace(/[&<>"]/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const CRUDE = "#E08A1E";
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 
-  // rubric key → [label, standfirst]
-  const RUBRICS = [
-    ["geopolitics", "Geopolitics", "Sanctions · OPEC · supply risk"],
-    ["contracts", "Deals & Contracts", "Offtakes · projects · M&A"],
-    ["company", "Companies", "Earnings · results · moves"],
-    ["markets", "Markets", "Prices · demand · flows"],
-  ];
-
-  function ago(dateStr) {
-    if (!dateStr) return "";
-    const then = new Date(dateStr + "T00:00:00Z"), now = new Date();
-    const days = Math.floor((now - then) / 86400000);
-    if (days <= 0) return "today";
-    if (days === 1) return "yesterday";
-    if (days < 7) return days + " days ago";
-    const w = Math.floor(days / 7);
-    return w + (w === 1 ? " week ago" : " weeks ago");
+  // ---- relative time (precise, from published_at) -------------------------
+  function rel(a) {
+    const iso = (a && a.at) || (a && a.date ? a.date + "T00:00:00Z" : null);
+    if (!iso) return "";
+    let s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+    if (!isFinite(s)) return "";
+    if (s < 0) s = 0;
+    if (s < 90) return "just now";
+    const m = Math.floor(s / 60); if (m < 60) return m + "m ago";
+    const h = Math.floor(m / 60); if (h < 24) return h + "h ago";
+    const d = Math.floor(h / 24); if (d === 1) return "yesterday";
+    if (d < 7) return d + "d ago";
+    return Math.floor(d / 7) + "w ago";
   }
-  const fmtNum = (n) => (n >= 1000 ? Math.round(n).toLocaleString("en-US")
-    : (Math.round(n * 100) / 100).toString());
+  function hoursOld(a) {
+    const iso = (a && a.at) || (a && a.date ? a.date + "T00:00:00Z" : null);
+    if (!iso) return 999;
+    return Math.max(0, (Date.now() - new Date(iso).getTime()) / 3600000);
+  }
 
   const safeImg = (u) => (typeof u === "string" &&
     /^https?:\/\/[^\s"'()<>]+$/.test(u)) ? u : null;
+  // Only ever emit http/https hrefs — blocks javascript:/data: from feed data.
+  const safeUrl = (u) => {
+    try { const x = new URL(u, location.href);
+      return (x.protocol === "http:" || x.protocol === "https:") ? x.href : "#"; }
+    catch (e) { return "#"; }
+  };
+  const fmt = (n, d) => (n == null || !isFinite(n)) ? "–"
+    : Number(n).toLocaleString("en-US", { maximumFractionDigits: d == null ? 2 : d,
+      minimumFractionDigits: d == null ? 0 : 0 });
+  const signed = (n, d) => (n == null || !isFinite(n)) ? "" :
+    (n >= 0 ? "+" : "") + fmt(n, d);
 
-  function thumbStyle(a) {
-    const img = safeImg(a.image);
-    const c = C.color((a.tags || [])[0] || "crude");
-    const grad = `linear-gradient(135deg, color-mix(in srgb, ${c} 46%, #fff), ` +
-      `color-mix(in srgb, ${c} 14%, #fff))`;
-    return img ? `background:${grad};background-image:url('${img}');` +
-      `background-size:cover;background-position:center` : `background:${grad}`;
+  // ====================================================================== //
+  //  Ranking brain                                                         //
+  // ====================================================================== //
+  const STOP = new Set(("the a an of to in on for and or as at by from with is are " +
+    "be was were will would could may might has have had after before over under " +
+    "amid into out up down new says say said report reports it its that this these " +
+    "those than then but not no vs via amp s").split(" "));
+
+  function tokens(s) {
+    return (s || "").toLowerCase().replace(/[^a-z0-9%$ ]+/g, " ").split(/\s+/)
+      .filter((w) => w.length > 2 && !STOP.has(w));
+  }
+  function jaccard(a, b) {
+    if (!a.size || !b.size) return 0;
+    let inter = 0;
+    a.forEach((t) => { if (b.has(t)) inter++; });
+    return inter / (a.size + b.size - inter);
   }
 
-  function commTag(a) {
-    const tag = (a.tags || [])[0];
-    return tag ? `<span class="acard-tag" style="color:${C.color(tag)}">` +
-      `<span class="d" style="background:${C.color(tag)}"></span>${esc(C.label(tag))}</span>` : "";
+  // Market-moving importance. [regex, weight] — max match wins, small multi-boost.
+  const IMPORTANT = [
+    [/\bopec\+?\b|quota|output cut|production cut|voluntary cut/i, 1.0],
+    [/sanction|embargo|price cap|export ban|import ban|nationali[sz]|expropriat/i, 1.0],
+    [/strait of hormuz|hormuz|red sea|houthi|bab-?el-?mandeb|suez|blockad|chokepoint/i, 1.0],
+    [/\bwar\b|attack|strike|drone|missile|seiz(e|ed|ure)|military|escalat|ceasefire/i, 0.95],
+    [/outage|force majeure|shut(down| in)|disrupt|halt|explosion|fire at|refinery fire/i, 0.9],
+    [/\b(russia|russian|iran|iranian|venezuela|libya|nigeria|iraq|saudi)\b/i, 0.7],
+    [/inventor(y|ies)|stockpile|\bspr\b|strategic petroleum|draw|build\b/i, 0.7],
+    [/\bglut\b|oversupply|surplus|deficit|shortage|spare capacity/i, 0.65],
+    [/forecast|revis(e|ed|ion)|demand (growth|outlook)|iea|eia|opec report/i, 0.5],
+    [/rally|slump|surg(e|ed)|plunge|jump|tumble|spike|soar|crash/i, 0.5],
+    [/\bprice|\$\/?bbl|per barrel|futures|brent|wti|benchmark/i, 0.4],
+  ];
+  function importance(txt) {
+    let max = 0.15, hits = 0;
+    IMPORTANT.forEach(([re, w]) => { if (re.test(txt)) { max = Math.max(max, w); hits++; } });
+    return clamp(max + Math.min(hits - 1, 3) * 0.04, 0, 1);
   }
 
-  function acard(a) {
-    return `<a class="acard" href="${esc(a.url)}" target="_blank" rel="noopener">` +
-      `<div class="acard-img" style="${thumbStyle(a)}"></div>` +
-      `<div class="acard-b">${commTag(a)}` +
-      `<div class="acard-t">${esc(a.title)}</div>` +
-      `<div class="acard-m"><span>${esc(a.source || "")}</span><span>${esc(ago(a.date))}</span></div>` +
-      `</div></a>`;
+  const RISK_RE = /sanction|embargo|hormuz|red sea|houthi|\bwar\b|attack|strike|drone|missile|seiz|blockad|outage|force majeure|price cap|nationali[sz]|explosion|pipeline (blast|attack)|tanker/i;
+
+  function scoreOne(a) {
+    const txt = (a.title_en || a.title || "") + " " + (a.title || "");
+    const cred = clamp(a.source_tier != null ? a.source_tier : 0.33, 0, 1);
+    const rec = Math.exp(-hoursOld(a) / 36);          // half-life ~25h
+    const imp = importance(txt);
+    a._cred = cred; a._rec = rec; a._imp = imp; a._risk = RISK_RE.test(txt);
+    a._toks = new Set(tokens(a.title_en || a.title));
+    return { cred, rec, imp };
   }
 
-  // Big lead card for the freshest strong story.
-  function heroCard(a) {
-    return `<a class="hero-lead" href="${esc(a.url)}" target="_blank" rel="noopener">` +
-      `<div class="hero-img" style="${thumbStyle(a)}"></div>` +
-      `<div class="hero-b"><span class="hero-eyebrow">Today</span>` +
-      `<h2 class="hero-t">${esc(a.title)}</h2>` +
-      `<div class="hero-m">${commTag(a)}<span>${esc(a.source || "")}</span>` +
-      `<span>·</span><span>${esc(ago(a.date))}</span></div></div></a>`;
+  // Greedy clustering of near-duplicate stories (same event, many outlets).
+  function cluster(arts) {
+    const clusters = [];
+    arts.forEach((a) => {
+      let best = null, bestSim = 0;
+      for (const c of clusters) {
+        if (Math.abs(hoursOld(a) - hoursOld(c.rep)) > 96) continue;
+        const sim = jaccard(a._toks, c.rep._toks);
+        if (sim > bestSim) { bestSim = sim; best = c; }
+      }
+      if (best && bestSim >= 0.42) {
+        best.items.push(a);
+        best.domains.add((a.source || "") + "|" + (a.region || ""));
+        // keep the most credible, then freshest, as representative
+        if (a._cred > best.rep._cred ||
+            (a._cred === best.rep._cred && hoursOld(a) < hoursOld(best.rep))) best.rep = a;
+      } else {
+        clusters.push({ rep: a, items: [a], domains: new Set([(a.source || "") + "|" + (a.region || "")]) });
+      }
+    });
+    clusters.forEach((c) => {
+      const corr = c.domains.size;                    // independent outlets
+      const corrN = clamp((corr - 1) / 4, 0, 1);
+      const r = c.rep;
+      c.corr = corr;
+      c.score = 0.33 * r._cred + 0.25 * r._rec + 0.24 * r._imp + 0.18 * corrN;
+      // a lone unknown-source rumour stays low; corroboration lifts it
+      if (corr === 1 && r._cred < 0.4) c.score *= 0.8;
+    });
+    clusters.sort((a, b) => b.score - a.score);
+    return clusters;
   }
 
-  // Tiny sparkline (last ~70 pts), ink stroke to match the mono system.
-  function sparkSVG(pts) {
-    const v = pts.slice(-70).map((d) => d[1]);
+  // ====================================================================== //
+  //  State + load                                                          //
+  // ====================================================================== //
+  let articles = [], metrics = {}, clusters = [], lastSync = null, knownUrls = new Set();
+  let sortBy = "relevance", regionFilter = "all", pollTimer = null, tickTimer = null;
+  const POLL_MS = 60000;
+
+  const CRUDE_CS = "&commodities_tags=cs." + encodeURIComponent('["crude"]');
+  const NEWS_Q = "news?select=title,title_en,url,source,published_date,published_at," +
+    "image,rubric,lang,region,source_tier" + CRUDE_CS +
+    "&order=published_at.desc.nullslast&limit=500";
+  // Fallback for the brief window after a deploy but before CI has added the
+  // enrichment columns — keeps the desk showing base crude headlines.
+  const NEWS_Q_FALLBACK = "news?select=title,url,source,published_date,image,rubric" +
+    CRUDE_CS + "&order=published_date.desc&limit=500";
+
+  const fetchNews = () => SB.get(NEWS_Q).catch(() => SB.get(NEWS_Q_FALLBACK));
+  const fetchMetrics = () => SB.get("crude_metrics?select=*").catch(() => []);
+
+  function buildArticles(rows) {
+    // de-dupe exact urls; keep richest row
+    const seen = new Map();
+    (rows || []).forEach((r) => {
+      if (!r.url || seen.has(r.url)) return;
+      seen.set(r.url, {
+        title: r.title, title_en: r.title_en, url: r.url, source: r.source,
+        date: r.published_date, at: r.published_at, image: r.image,
+        rubric: r.rubric || "general", lang: r.lang || "en",
+        region: r.region || "global", source_tier: r.source_tier,
+      });
+    });
+    return [...seen.values()];
+  }
+
+  function recompute() {
+    articles.forEach(scoreOne);
+    clusters = cluster(articles);
+  }
+
+  // ====================================================================== //
+  //  Sparkline                                                             //
+  // ====================================================================== //
+  function spark(series, color) {
+    const v = (series || []).map((d) => d[1]).filter((x) => x != null);
     if (v.length < 2) return "";
-    const w = 132, h = 40, pad = 4;
+    const w = 120, h = 34, pad = 3;
     const mn = Math.min(...v), mx = Math.max(...v), rng = (mx - mn) || 1;
     const step = w / (v.length - 1);
     const d = v.map((y, i) =>
       `${i ? "L" : "M"}${(i * step).toFixed(1)},${(pad + (h - 2 * pad) * (1 - (y - mn) / rng)).toFixed(1)}`
     ).join("");
-    return `<svg class="pf-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">` +
-      `<path d="${d}" fill="none" stroke="#0A0A0A" stroke-width="1.6" ` +
+    return `<svg class="cc-spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">` +
+      `<path d="${d}" fill="none" stroke="${color || "#0A0A0A"}" stroke-width="1.5" ` +
       `stroke-linejoin="round" stroke-linecap="round"/></svg>`;
   }
 
-  // "Price in focus": the biggest mover among priced commodities + its latest story.
-  function priceCard(series) {
-    const cand = Object.keys(series).map((k) => {
-      const p = series[k] || [];
-      if (p.length < 2) return null;
-      const last = p[p.length - 1][1];
-      const prev = p[Math.max(0, p.length - 1 - 21)][1];
-      return { k, last, chg: prev ? 100 * (last - prev) / prev : 0, pts: p };
-    }).filter(Boolean);
-    if (!cand.length) return "";
-    cand.sort((a, b) => Math.abs(b.chg) - Math.abs(a.chg));
-    const f = cand[0];
-    const dir = f.chg >= 0 ? "up" : "down";
-    const rel = articles.find((a) => (a.tags || []).includes(f.k));
-    return `<div class="price-focus" style="--c:${C.color(f.k)}">` +
-      `<span class="pf-eyebrow">Price in focus</span>` +
-      `<div class="pf-row"><span class="pf-dot"></span>` +
-      `<span class="pf-name">${esc(C.label(f.k))}</span></div>` +
-      `<div class="pf-px">${fmtNum(f.last)}<span class="pf-chg ${dir}">` +
-      `${f.chg >= 0 ? "+" : ""}${f.chg.toFixed(1)}%</span></div>` +
-      sparkSVG(f.pts) +
-      (rel ? `<a class="pf-rel" href="${esc(rel.url)}" target="_blank" rel="noopener">` +
-        `${esc(rel.title)}</a>` : "") +
-      `<a class="pf-link" href="trading.html?commodity=${f.k}">Open chart →</a></div>`;
+  // ====================================================================== //
+  //  Render: status + ribbon + panels                                      //
+  // ====================================================================== //
+  function renderStatus() {
+    const el = $("status"); if (!el) return;
+    const t = lastSync ? lastSync.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+    el.innerHTML = `<span class="cc-live"><span class="d"></span>Live</span>` +
+      `<span class="cc-sync">${articles.length} sources tracked${t ? " · updated " + t : ""}</span>`;
   }
 
-  // ---- state ----
-  let filter = C.clean(new URLSearchParams(location.search).get("commodity"));
-  if (!C.ORDER.includes(filter)) filter = "all";
-  let articles = [], series = {};
-
-  function setFilter(f) {
-    filter = f;
-    const u = new URL(location.href);
-    if (f === "all") u.searchParams.delete("commodity");
-    else u.searchParams.set("commodity", f);
-    history.replaceState(null, "", u);
-    render();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+  function changeHTML(m, d) {
+    if (m.change_pct == null && m.change_abs == null) return "";
+    const base = m.change_pct != null ? m.change_pct : m.change_abs;
+    const cls = base > 0 ? "up" : base < 0 ? "down" : "flat";
+    const arr = base > 0 ? "▲" : base < 0 ? "▼" : "■";
+    const txt = m.change_pct != null ? signed(m.change_pct, 1) + "%" : signed(m.change_abs, d);
+    return `<span class="cc-chg ${cls}">${arr} ${txt}</span>`;
   }
 
-  function counts() {
-    const c = { all: articles.length };
-    C.ORDER.forEach((k) => { c[k] = 0; });
-    articles.forEach((a) => (a.tags || []).forEach((t) => { if (c[t] != null) c[t]++; }));
-    return c;
+  function ribbonTile(key, fallbackLabel) {
+    const m = metrics[key];
+    if (!m) return `<div class="rb-tile rb-empty"><span class="rb-l">${esc(fallbackLabel)}</span>` +
+      `<span class="rb-v">–</span></div>`;
+    const series = (m.meta && m.meta.series) || null;
+    return `<div class="rb-tile">` +
+      `<span class="rb-l">${esc(m.label || fallbackLabel)}</span>` +
+      `<span class="rb-v">${fmt(m.value, 2)}<span class="rb-u">${esc(m.unit || "")}</span></span>` +
+      changeHTML(m, 2) +
+      (series ? spark(series, key === "ovx" ? "#CE3A3A" : CRUDE) : "") +
+      `</div>`;
   }
 
-  function renderFilters(ct) {
-    const box = $("filters");
-    box.innerHTML = "";
-    const mk = (k, lbl, color) => {
-      const el = document.createElement("span");
-      el.className = "chip" + (filter === k ? " on" : "");
-      if (color) el.style.setProperty("--c", color);
-      el.innerHTML = (color ? `<span class="dot" style="background:${color}"></span>` : "") +
-        `${esc(lbl)} <span class="ct">${ct[k] || 0}</span>`;
-      el.onclick = () => setFilter(k);
-      box.appendChild(el);
-    };
-    mk("all", "All markets", null);
-    C.ORDER.filter((k) => ct[k] > 0).sort((a, b) => ct[b] - ct[a])
-      .forEach((k) => mk(k, C.label(k), C.color(k)));
+  function renderRibbon() {
+    const el = $("ribbon"); if (!el) return;
+    el.innerHTML =
+      ribbonTile("wti", "WTI crude") +
+      ribbonTile("brent", "Brent crude") +
+      ribbonTile("brent_wti_spread", "Brent–WTI") +
+      ribbonTile("ovx", "Crude vol (OVX)");
   }
 
-  const inFilter = (a) => filter === "all" || (a.tags || []).includes(filter);
-
-  // Compact headline row with a small thumbnail — keeps many stories visible.
-  function hitem(a) {
-    return `<a class="hitem" href="${esc(a.url)}" target="_blank" rel="noopener">` +
-      `<div class="hitem-img" style="${thumbStyle(a)}"></div>` +
-      `<div class="hitem-b"><div class="hitem-t">${esc(a.title)}</div>` +
-      `<div class="hitem-m">${commTag(a)}<span>${esc(a.source || "")}</span>` +
-      `<span>·</span><span>${esc(ago(a.date))}</span></div></div></a>`;
+  // stat row with week-on-week delta (factual; no up/down value judgement)
+  function statRow(key, opts) {
+    const m = metrics[key];
+    const o = opts || {};
+    if (!m) return `<div class="cc-stat"><span class="cs-l">${esc(o.label || key)}</span>` +
+      `<span class="cs-v">–</span></div>`;
+    let tag = "";
+    if (o.stock && m.change_abs != null) {
+      tag = m.change_abs < 0 ? `<span class="cs-tag draw">draw</span>`
+        : m.change_abs > 0 ? `<span class="cs-tag build">build</span>` : "";
+    }
+    const dec = o.dec == null ? 0 : o.dec;
+    const delta = (m.change_abs != null)
+      ? `<span class="cs-d">${signed(m.change_abs, dec)} wk</span>` : "";
+    return `<div class="cc-stat"><span class="cs-l">${esc(m.label || o.label)}${tag}</span>` +
+      `<span class="cs-v">${fmt(m.value, dec)}<span class="cs-u">${esc(m.unit || "")}</span>${delta}</span></div>`;
   }
 
-  // Medium photo-led card that opens each rubric block.
-  function plead(a) {
-    return `<a class="plead" href="${esc(a.url)}" target="_blank" rel="noopener">` +
-      `<div class="plead-img" style="${thumbStyle(a)}"></div>` +
-      `<div class="plead-b">${commTag(a)}<div class="plead-t">${esc(a.title)}</div>` +
-      `<div class="plead-m"><span>${esc(a.source || "")}</span><span>${esc(ago(a.date))}</span></div>` +
-      `</div></a>`;
-  }
-
-  // Right-rail "Latest" — the freshest stories as thumbnail rows.
-  function topList(shown, exclude) {
-    const arts = shown.filter((a) => a !== exclude).slice(0, 5);
-    if (!arts.length) return "";
-    return `<div class="top-list"><span class="tl-head">Latest</span>` +
-      arts.map(hitem).join("") + `</div>`;
-  }
-
-  // A rubric block: a photo lead (a story with an image if there is one) + a
-  // stack of headlines, so each theme shows real depth at a glance.
-  function rubricBlock(key, label, sub) {
-    const arts = articles.filter((a) => a.rubric === key && inFilter(a));
-    if (!arts.length) return "";
-    const lead = arts.find((a) => safeImg(a.image)) || arts[0];
-    const rest = arts.filter((a) => a !== lead).slice(0, 5);
-    return `<section class="rblock" id="sec-${key}">` +
-      `<div class="rub-head"><div><h2 class="rub-name">${esc(label)}</h2>` +
-      `<span class="rub-sub">${esc(sub)}</span></div>` +
-      `<span class="rub-ct">${arts.length}</span></div>` +
-      plead(lead) +
-      (rest.length ? `<div class="hl-list">${rest.map(hitem).join("")}</div>` : "") +
+  function panelFundamentals() {
+    if (!["us_crude_stocks", "spr", "us_production", "cushing"].some((k) => metrics[k]))
+      return "";
+    return `<section class="cc-card"><div class="cc-ch"><h3>US fundamentals</h3>` +
+      `<span class="cc-src">EIA · weekly</span></div>` +
+      statRow("us_crude_stocks", { stock: true, dec: 0 }) +
+      statRow("cushing", { stock: true, dec: 0 }) +
+      statRow("us_production", { dec: 0 }) +
+      statRow("refinery_util", { dec: 1 }) +
+      statRow("us_crude_imports", { dec: 0 }) +
+      statRow("us_crude_exports", { dec: 0 }) +
+      statRow("spr", { dec: 0 }) +
       `</section>`;
   }
 
-  function render() {
-    const ct = counts();
-    renderFilters(ct);
-    const shown = articles.filter(inFilter);
-    $("count").innerHTML = `<b>${shown.length}</b> stor${shown.length === 1 ? "y" : "ies"}` +
-      (filter === "all" ? " · live" : " · " + esc(C.label(filter)));
-    if (!shown.length) { $("feed").innerHTML = '<div class="empty">No stories yet.</div>'; return; }
-
-    const lead = shown.find((a) => safeImg(a.image)) || shown[0];
-    let html = `<div class="news-hero">${heroCard(lead)}` +
-      `<div class="front-rail">${priceCard(series)}${topList(shown, lead)}</div></div>`;
-    html += `<div class="rubric-grid">`;
-    RUBRICS.forEach(([k, label, sub]) => { html += rubricBlock(k, label, sub); });
-    html += `</div>`;
-    const rest = shown.filter((a) => !RUBRICS.some(([k]) => k === a.rubric) && a !== lead);
-    if (rest.length) {
-      html += `<section class="rub-sec"><div class="rub-head"><div>` +
-        `<h2 class="rub-name">More headlines</h2>` +
-        `<span class="rub-sub">Across the sector</span></div></div>` +
-        `<div class="news-grid">${rest.slice(0, 12).map(acard).join("")}</div></section>`;
+  function panelBalance() {
+    const s = metrics.world_supply, d = metrics.world_demand, b = metrics.balance;
+    if (!s && !d && !b) return "";
+    let bar = "";
+    if (s && d) {
+      const lo = Math.min(s.value, d.value) - 2, hi = Math.max(s.value, d.value) + 2;
+      const rng = (hi - lo) || 1;
+      const sx = ((s.value - lo) / rng) * 100, dx = ((d.value - lo) / rng) * 100;
+      bar = `<div class="cc-bal"><div class="cb-track">` +
+        `<span class="cb-dot sup" style="left:${sx}%" title="Supply"></span>` +
+        `<span class="cb-dot dem" style="left:${dx}%" title="Demand"></span></div>` +
+        `<div class="cb-leg"><span class="sup">● Supply ${fmt(s.value, 1)}</span>` +
+        `<span class="dem">● Demand ${fmt(d.value, 1)}</span></div></div>`;
     }
-    $("feed").innerHTML = html;
+    const bv = b ? b.value : (s && d ? +(s.value - d.value).toFixed(2) : null);
+    const bcls = bv == null ? "flat" : bv > 0.2 ? "down" : bv < -0.2 ? "up" : "flat";
+    const btxt = bv == null ? "–" : (bv > 0 ? "surplus " : bv < 0 ? "deficit " : "balanced ") +
+      fmt(Math.abs(bv), 2) + " Mbbl/d";
+    return `<section class="cc-card"><div class="cc-ch"><h3>Supply / demand</h3>` +
+      `<span class="cc-src">EIA STEO${b && b.period ? " · " + esc(b.period) : ""}</span></div>` +
+      bar + `<div class="cc-balv ${bcls}">${esc(btxt)}</div></section>`;
   }
 
-  function dedupe(list) {
-    const norm = (t) => (t || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    const seen = new Map();
-    list.forEach((a) => {
-      const k = norm(a.title);
-      if (!k) return;
-      const prev = seen.get(k);
-      if (!prev) { seen.set(k, { ...a, tags: (a.tags || []).slice() }); return; }
-      (a.tags || []).forEach((t) => { if (!prev.tags.includes(t)) prev.tags.push(t); });
-    });
-    return [...seen.values()];
+  function panelPositioning() {
+    const m = metrics.cot_mm_net;
+    if (!m) return "";
+    const net = m.value;
+    const lean = net > 0 ? "net long" : net < 0 ? "net short" : "flat";
+    const cls = net > 0 ? "up" : net < 0 ? "down" : "flat";
+    return `<section class="cc-card"><div class="cc-ch"><h3>Positioning</h3>` +
+      `<span class="cc-src">CFTC CoT${m.period ? " · " + esc(m.period) : ""}</span></div>` +
+      `<div class="cc-pos"><span class="cp-net ${cls}">${fmt(net, 0)}</span>` +
+      `<span class="cp-lab">managed-money ${lean} (WTI)</span></div>` +
+      (m.change_abs != null ? `<div class="cp-chg">${signed(m.change_abs, 0)} contracts wk/wk</div>` : "") +
+      `</section>`;
   }
 
-  Promise.all([
-    SB.get("news?select=title,url,source,published_date,commodities_tags,image,rubric" +
-      "&order=published_date.desc&limit=1000"),
-    SB.get("trading_series?select=commodity,points").catch(() => []),
-  ]).then(([rows, ts]) => {
-    articles = dedupe((rows || []).map((r) => ({
-      title: r.title, url: r.url, source: r.source, date: r.published_date,
-      tags: r.commodities_tags || [], image: r.image, rubric: r.rubric || "general",
-    })));
-    (ts || []).forEach((r) => { series[r.commodity] = r.points || []; });
-    render();
-  }).catch(() => {
-    $("feed").innerHTML = '<div class="empty">Could not load the newsroom from Supabase.</div>';
+  // Non-advisory market bias from the hard indicators.
+  function panelSignals() {
+    const f = [];
+    let score = 0, n = 0;
+    const add = (cond, w, label) => { if (cond != null) { score += cond * w; n++; f.push([cond, label]); } };
+    if (metrics.wti && metrics.wti.change_pct != null)
+      add(clamp(metrics.wti.change_pct / 3, -1, 1), 1, "Front-month momentum");
+    if (metrics.cot_mm_net)
+      add(clamp(metrics.cot_mm_net.value / 120000, -1, 1), 1, "Managed-money positioning");
+    if (metrics.us_crude_stocks && metrics.us_crude_stocks.change_abs != null)
+      add(clamp(-metrics.us_crude_stocks.change_abs / 6000, -1, 1), 1, "US inventory draw/build");
+    if (metrics.ovx && metrics.ovx.value != null)
+      add(clamp((30 - metrics.ovx.value) / 20, -1, 1), 0.5, "Volatility (OVX)");
+    if (metrics.balance && metrics.balance.value != null)
+      add(clamp(-metrics.balance.value / 2, -1, 1), 0.8, "Supply/demand balance");
+    if (!n) return "";
+    const bias = score / n;
+    const label = bias > 0.18 ? "Bullish lean" : bias < -0.18 ? "Bearish lean" : "Neutral";
+    const cls = bias > 0.18 ? "up" : bias < -0.18 ? "down" : "flat";
+    const pos = Math.round((bias + 1) / 2 * 100);
+    const rows = f.sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).slice(0, 4).map(([v, l]) =>
+      `<div class="sg-row"><span>${esc(l)}</span>` +
+      `<span class="sg-mini ${v > 0.08 ? "up" : v < -0.08 ? "down" : "flat"}">` +
+      `${v > 0.08 ? "bullish" : v < -0.08 ? "bearish" : "neutral"}</span></div>`).join("");
+    return `<section class="cc-card cc-signals"><div class="cc-ch"><h3>Market signals</h3>` +
+      `<span class="cc-src">computed · not advice</span></div>` +
+      `<div class="sg-gauge"><div class="sg-track"><span class="sg-mark ${cls}" style="left:${pos}%"></span></div>` +
+      `<div class="sg-ends"><span>Bearish</span><span class="sg-val ${cls}">${label}</span><span>Bullish</span></div></div>` +
+      rows + `</section>`;
+  }
+
+  function panelRisk() {
+    const risk = clusters.filter((c) => c.rep._risk).slice(0, 5);
+    if (!risk.length) return "";
+    const items = risk.map((c) => {
+      const a = c.rep;
+      return `<a class="rk-item" href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">` +
+        `<span class="rk-reg">${esc(regionLabel(a.region))}</span>` +
+        `<span class="rk-t">${esc(a.title_en || a.title)}</span>` +
+        `<span class="rk-m">${esc(a.source || "")}${c.corr > 1 ? " · +" + (c.corr - 1) : ""} · ${rel(a)}</span></a>`;
+    }).join("");
+    return `<section class="cc-card cc-risk"><div class="cc-ch"><h3>Geopolitical risk</h3>` +
+      `<span class="cc-src">live · cross-checked</span></div>${items}</section>`;
+  }
+
+  function renderPanels() {
+    const el = $("panels"); if (!el) return;
+    el.innerHTML = panelSignals() + panelFundamentals() + panelBalance() +
+      panelPositioning() + panelRisk();
+  }
+
+  // ====================================================================== //
+  //  Breaking strip                                                        //
+  // ====================================================================== //
+  function breakingItems() {
+    const withTs = articles.filter((a) => a.at);
+    const now = Date.now();
+    let pick = withTs.filter((a) => now - new Date(a.at).getTime() < 36 * 3600e3);
+    pick.sort((a, b) => (b._imp + b._cred + b._rec) - (a._imp + a._cred + a._rec));
+    if (pick.length < 6) pick = (withTs.length ? withTs : articles).slice(0, 12);
+    return pick.slice(0, 12);
+  }
+  function bkItem(a) {
+    return `<a class="bk-item" href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">` +
+      `<span class="bk-when">${rel(a)}</span>` +
+      `<span class="bk-t">${esc(a.title_en || a.title)}</span>` +
+      `<span class="bk-src">${esc(a.source || "")}</span></a>`;
+  }
+  function renderBreaking() {
+    const el = $("breaking"); if (!el) return;
+    const items = breakingItems();
+    if (!items.length) { el.hidden = true; return; }
+    const sep = '<span class="bk-sep">•</span>';
+    const row = items.map(bkItem).join(sep);
+    const dur = Math.max(26, items.length * 6);
+    el.innerHTML = `<div class="bk-live"><span class="d"></span>Breaking</div>` +
+      `<div class="bk-rail"><div class="bk-track" style="animation-duration:${dur}s">` +
+      row + sep + row + sep + `</div></div>`;
+    el.hidden = false;
+  }
+
+  // ====================================================================== //
+  //  News desk (ranked, cross-checked)                                     //
+  // ====================================================================== //
+  const REGIONS = {
+    global: "Global", us: "US", russia: "Russia", middle_east: "Middle East",
+    opec: "OPEC", china: "China", europe: "Europe", latam: "Lat. Am.",
+    africa: "Africa", asia: "Asia",
+  };
+  const regionLabel = (r) => REGIONS[r] || "Global";
+  const tierClass = (t) => (t >= 0.85 ? "t1" : t >= 0.55 ? "t2" : "t3");
+  const tierLabel = (t) => (t >= 0.85 ? "Wire/agency" : t >= 0.55 ? "Trade press" : "Unverified");
+
+  function card(c) {
+    const a = c.rep;
+    const img = safeImg(a.image);
+    const translated = a.lang && a.lang !== "en" && a.title_en;
+    const title = esc(a.title_en || a.title);
+    const corr = c.corr > 1
+      ? `<span class="nc-corr" title="${c.corr} independent outlets">✓ ${c.corr} sources</span>` : "";
+    const tcl = tierClass(a._cred);
+    return `<a class="nc ${a._risk ? "nc-risk" : ""}" href="${esc(safeUrl(a.url))}" target="_blank" rel="noopener">` +
+      (img ? `<div class="nc-img" style="background-image:url('${img}')"></div>` : `<div class="nc-img nc-noimg"></div>`) +
+      `<div class="nc-b"><div class="nc-top">` +
+      `<span class="nc-dot ${tcl}" title="${esc(tierLabel(a._cred))}"></span>` +
+      `<span class="nc-reg">${esc(regionLabel(a.region))}</span>${corr}` +
+      (a._risk ? `<span class="nc-flag">⚑ risk</span>` : "") + `</div>` +
+      `<div class="nc-t">${title}</div>` +
+      `<div class="nc-m"><span>${esc(a.source || "")}</span><span>·</span><span>${rel(a)}</span>` +
+      (translated ? `<span class="nc-tr" title="${esc(a.title)}">translated · ${esc(a.lang)}</span>` : "") +
+      `</div></div></a>`;
+  }
+
+  function renderControls() {
+    const el = $("controls"); if (!el) return;
+    const regions = ["all"].concat(Object.keys(REGIONS).filter((r) =>
+      articles.some((a) => a.region === r)));
+    const sortBtns = [["relevance", "Top signal"], ["latest", "Latest"]].map(([k, l]) =>
+      `<button class="cc-tab ${sortBy === k ? "on" : ""}" data-sort="${k}">${l}</button>`).join("");
+    const regBtns = regions.map((r) =>
+      `<button class="cc-chip ${regionFilter === r ? "on" : ""}" data-reg="${r}">` +
+      `${r === "all" ? "All regions" : esc(regionLabel(r))}</button>`).join("");
+    el.innerHTML = `<div class="cc-tabs">${sortBtns}</div><div class="cc-chips">${regBtns}</div>`;
+    el.querySelectorAll("[data-sort]").forEach((b) =>
+      b.onclick = () => { sortBy = b.dataset.sort; renderFeed(); renderControls(); });
+    el.querySelectorAll("[data-reg]").forEach((b) =>
+      b.onclick = () => { regionFilter = b.dataset.reg; renderFeed(); renderControls(); });
+  }
+
+  function renderFeed() {
+    const el = $("feed"); if (!el) return;
+    let list = clusters.slice();
+    if (regionFilter !== "all") list = list.filter((c) => c.rep.region === regionFilter);
+    if (sortBy === "latest") list = list.slice().sort((a, b) => hoursOld(a.rep) - hoursOld(b.rep));
+    list = list.slice(0, 48);
+    if (!list.length) { el.innerHTML = '<div class="cc-empty">No crude stories yet — the desk is syncing.</div>'; return; }
+    el.innerHTML = list.map(card).join("");
+  }
+
+  // ====================================================================== //
+  //  Orchestration + live polling                                          //
+  // ====================================================================== //
+  function renderAll() {
+    renderStatus(); renderRibbon(); renderBreaking(); renderPanels();
+    renderControls(); renderFeed();
+  }
+
+  function showToast(n) {
+    const t = $("newtoast"); if (!t) return;
+    t.innerHTML = `<span class="d"></span>${n} new stor${n === 1 ? "y" : "ies"} · tap to refresh`;
+    t.hidden = false;
+    t.onclick = () => { t.hidden = true; renderAll(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  }
+
+  function applyMetrics(rows) {
+    metrics = {};
+    (rows || []).forEach((r) => { metrics[r.metric] = r; });
+  }
+
+  function poll() {
+    Promise.all([fetchNews(), fetchMetrics()]).then(([rows, mrows]) => {
+      const next = buildArticles(rows);
+      const fresh = next.filter((a) => !knownUrls.has(a.url));
+      articles = next; applyMetrics(mrows); recompute(); lastSync = new Date();
+      renderStatus(); renderRibbon(); renderBreaking(); renderPanels();
+      if (fresh.length) showToast(fresh.length);
+      knownUrls = new Set(next.map((a) => a.url));
+    }).catch(() => {});
+  }
+
+  function startTimers() {
+    clearInterval(pollTimer); clearInterval(tickTimer);
+    pollTimer = setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
+    tickTimer = setInterval(() => { renderBreaking(); renderStatus(); }, 60000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+  }
+
+  Promise.all([fetchNews(), fetchMetrics()]).then(([rows, mrows]) => {
+    articles = buildArticles(rows); applyMetrics(mrows); recompute();
+    knownUrls = new Set(articles.map((a) => a.url)); lastSync = new Date();
+    renderAll(); startTimers();
+  }).catch((e) => {
+    $("feed").innerHTML = '<div class="cc-empty">Could not load the crude desk from Supabase.</div>';
   });
 })();

@@ -66,7 +66,9 @@ def _parse_date(block: str) -> str | None:
             dt = parse(raw)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc).date().isoformat()
+            # Full UTC timestamp — keeps the publish time-of-day for "breaking"
+            # ordering; the caller slices [:10] for the date column.
+            return dt.astimezone(timezone.utc).isoformat()
         except Exception:
             continue
     return None
@@ -118,7 +120,8 @@ def run() -> dict:
                                   r'<link[^>]+href="([^"]+)"'], block))
             if not title or not link or link in seen:
                 continue
-            date = _parse_date(block)
+            ts = _parse_date(block)            # full UTC timestamp or None
+            date = ts[:10] if ts else None     # date column
             if date and date < cutoff:
                 continue
             summary = _clean(_first([r"<description>(.*?)</description>",
@@ -129,6 +132,7 @@ def run() -> dict:
             rows.append({
                 "id": hashlib.md5(link.encode()).hexdigest(), "title": title,
                 "url": link, "source": source, "published_date": date,
+                "published_at": ts,
                 "snippet": summary or None, "commodities_tags": json.dumps(tags),
                 "image": _image(block), "rubric": rubric,
             })

@@ -77,6 +77,84 @@
 - [ ] fetch_mrds_candidates.py (USGS MRDS, top 20 candidats/métal par complétude)
 - [ ] Résumé complétude + métaux manquant de candidats fiables ; PAS de frontend, PAS de Wikidata/photos
 
+## Session 6 — News en temps réel + bandeau flash (2026-12-28)
+
+Objectif user : les news doivent arriver EN CONTINU (même Mac éteint) et
+s'afficher EN TEMPS RÉEL, avec un bandeau "flash/breaking" qui s'édite au fil
+des événements. Décisions : ingestion = GitHub Actions cron ; flash = bandeau
+breaking auto (pas de back-office manuel).
+
+### Cause racine trouvée
+- Les 2 workflows GitHub (`refresh-data`, `refresh-map`) sont `disabled_inactivity` :
+  GitHub désactive un cron après 60 j sans commit poussé. Dernier run : 28/09.
+  → plus aucune news dans Supabase depuis 3 mois.
+- Bug annexe : 326 lignes `news` ont `published_date = NULL` ; en `order=desc`
+  PostgREST met les NULL en premier → elles squattent le haut du feed.
+- Pas de timestamp précis (date seule) → impossible d'ordonner un vrai "breaking".
+
+### A. Réarmer l'ingestion (immédiat)
+- [ ] `gh workflow enable` sur refresh-data.yml et refresh-map.yml
+
+### B. Ingestion continue & fraîche (serveur, ~20 min)
+- [ ] Migration : colonne `news.published_at timestamptz` + backfill depuis
+      published_date + index ; `NOTIFY pgrst` pour recharger PostgREST
+- [ ] fetch_news_gdelt.py : garder l'heure complète du seendate → published_at
+- [ ] fetch_news_rss.py : garder l'heure complète du pubDate → published_at
+- [ ] prune_news + tri basés sur published_at ; purger aussi les NULL
+- [ ] Nouveau workflow `refresh-news.yml` : toutes les 20 min (GDELT 1d + RSS +
+      enrich images) + étape keepalive (commit heartbeat) anti-désactivation 60 j
+- [ ] Retirer les étapes news de refresh-data.yml (évite double fetch GDELT)
+
+### C. Affichage temps réel + flash (frontend)
+- [ ] news.js : polling Supabase ~60 s, merge par id/url, marquer les nouveaux
+- [ ] Bandeau "Breaking" live en tête (point LIVE pulsé, derniers par published_at,
+      auto-update, pastille "N nouvelles dépêches")
+- [ ] Temps relatif précis ("il y a 12 min") depuis published_at ; feed trié par published_at
+
+### D. Vérification
+- [ ] Fetchers lancés en local → lignes fraîches avec published_at
+- [ ] Navigateur : feed OK, bandeau breaking, polling ramène du neuf, 0 erreur console
+- [ ] Commit + push (réarme aussi le cron) ; lessons.md mis à jour
+
+## Session 7 — CRUDE OIL Command Center (2026-12-28, nuit, autonomie)
+
+Mission (user) : faire de la page news une arme de veille 360° sur LE crude oil
+uniquement. Top 1% scraping/connexion, véracité + vitesse, zéro dépense, sources
+mondiales traduites. Décisions : command center complet · signaux (pas de conseil)
+· hybride (oreilles partout + recroisement, garder le pertinent) · étranger traduit.
+
+Contrainte : écriture DB bloquée en local par la sécurité → TOUTE ingestion via CI.
+
+### Backend (fait)
+- [x] Schéma : news += title_en/lang/region/source_tier ; table crude_metrics
+      (sbdb.init_db idempotent + supabase_migrate + RLS/grant anon)
+- [x] crude_sources.py : net Google News RSS (EN+RU+ZH+AR+ES) + wires curés,
+      tiers de crédibilité par domaine, régions, filtre crude strict (anti palm/olive/Oilers)
+- [x] translate.py : MyMemory + gtx (gratuit, sans clé)
+- [x] fetch_crude_news.py : ingestion large → news (crude), traduction backfill cappée
+- [x] fetch_crude_markets.py : EIA (stocks/SPR/prod/Cushing/imports/exports/STEO),
+      Yahoo (WTI/Brent/OVX + spread), CFTC CoT → crude_metrics
+- [x] Testés en local (réseau, lecture) : Google News OK, trad OK, Yahoo/CFTC/EIA OK
+
+### Frontend (fait) — le CERVEAU de scoring est côté JS (itération sans ré-ingest)
+- [x] news.html/news.js/site.css réécrits en command center crude-only
+- [x] Ruban prix + bandeau breaking live + panneaux (fondamentaux, balance,
+      positionnement, signaux non-conseil, board de risque géopolitique)
+- [x] Feed curé : clustering corroboration multi-sources, credibility/recency/
+      importance, badges sources, traduction marquée, filtres région + tri
+- [x] Polling 60 s + toast "N new stories"
+
+### CI (fait)
+- [x] refresh-news.yml → crude (news + markets + images), toutes les 20 min, keepalive
+- [x] refresh-data.yml : étapes news retirées (crude géré ailleurs) ; prix/actions gardés
+- [x] Secret EIA_KEY ajouté au repo
+
+### Reste à faire (nuit) — VÉRIF & ITÉRATION
+- [ ] Commit + push → déclenche CI (crée colonnes + ingère)
+- [ ] Trigger refresh-news, observer le run, vérifier crude_metrics + news (SELECT read-only)
+- [ ] Vérifier la page déployée (rendu, 0 erreur console)
+- [ ] Itérer : pertinence du scoring, couverture sources, qualité traduction, panneaux
+
 ## À NE PAS FAIRE (rappel)
 - Pas d'auth / déploiement
 

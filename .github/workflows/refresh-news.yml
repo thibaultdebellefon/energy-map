@@ -1,0 +1,69 @@
+name: Refresh news
+
+# Near-real-time news ingestion. Runs every 20 minutes: pulls the latest GDELT
+# headlines + curated RSS into Supabase (the frontend reads Supabase live and
+# polls every minute, so new stories surface in the "breaking" strip on their
+# own). Keyless except the Supabase pooler. Idempotent — UNIQUE(url) upsert and
+# 30-day pruning keep the table fresh without duplicates.
+#
+# A tiny keepalive commit (~every 20 days) keeps this scheduled workflow from
+# being auto-disabled by GitHub after 60 days of repository inactivity — the
+# reason ingestion had silently stopped.
+on:
+  schedule:
+    - cron: "*/20 * * * *"   # every 20 minutes
+  workflow_dispatch: {}
+
+concurrency:
+  group: refresh-news
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SUPABASE_POOLER_URL: ${{ secrets.SUPABASE_POOLER_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install --quiet psycopg2-binary requests
+
+      - name: Fetch CRUDE news → Supabase (global net, translated, tiered)
+        continue-on-error: true
+        run: python data-pipeline/fetch_crude_news.py
+
+      - name: Fetch CRUDE market indicators → Supabase (EIA/Yahoo/CFTC)
+        continue-on-error: true
+        env:
+          EIA_KEY: ${{ secrets.EIA_KEY }}
+        run: python data-pipeline/fetch_crude_markets.py
+
+      - name: Enrich news photos via og:image (keyless)
+        continue-on-error: true
+        run: python data-pipeline/enrich_news_images.py
+
+      - name: Keepalive — prevent 60-day cron auto-disable
+        if: github.event_name == 'schedule'
+        run: |
+          set -e
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          age_days=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          if [ "$age_days" -ge 20 ]; then
+            mkdir -p .github
+            date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/last-heartbeat.txt
+            git add .github/last-heartbeat.txt
+            git commit -m "chore: keepalive heartbeat [skip ci]"
+            git push
+          else
+            echo "Last commit ${age_days}d ago — no heartbeat needed."
+          fi

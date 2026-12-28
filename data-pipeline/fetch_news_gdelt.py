@@ -60,6 +60,17 @@ def _seendate_to_iso(s: str) -> str | None:
     return None
 
 
+def _seendate_to_ts(s: str) -> str | None:
+    # GDELT seendate 20260727T120000Z -> 2026-07-27T12:00:00Z (keeps time-of-day
+    # so the newsroom can order and timestamp "breaking" stories to the minute).
+    s = str(s)
+    if len(s) >= 15 and s[:8].isdigit() and s[8] in ("T", "t") and s[9:15].isdigit():
+        return (f"{s[0:4]}-{s[4:6]}-{s[6:8]}T"
+                f"{s[9:11]}:{s[11:13]}:{s[13:15]}Z")
+    d = _seendate_to_iso(s)
+    return f"{d}T00:00:00Z" if d else None
+
+
 def fetch_one(gd: GdeltDoc, commodity: str, kw: str, timespan: str) -> list[dict]:
     f = Filters(keyword=kw, timespan=timespan, num_records=NUM_RECORDS,
                 language="English")
@@ -86,6 +97,7 @@ def fetch_one(gd: GdeltDoc, commodity: str, kw: str, timespan: str) -> list[dict
         out.append({
             "title": r.get("title"), "url": url, "source": r.get("domain"),
             "published_date": _seendate_to_iso(r.get("seendate")),
+            "published_at": _seendate_to_ts(r.get("seendate")),
             "image": img, "commodity": commodity,
         })
     print(f"  {commodity:12} ('{kw}'): {len(out)} articles")
@@ -115,6 +127,7 @@ def run(timespan: str) -> dict:
         rows.append({
             "id": hashlib.md5(u.encode()).hexdigest(), "title": m["title"], "url": u,
             "source": m["source"], "published_date": m["published_date"],
+            "published_at": m.get("published_at"),
             "snippet": None, "commodities_tags": _json.dumps(keep),
             "image": m.get("image"),
             "rubric": news_rubrics.classify(m["title"], source_domain=m.get("source")),

@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Newsroom · Vantage</title>
-<meta name="description" content="Live commodity headlines from across the world, filterable by market." />
+<title>Crude Oil Command Center · Vantage</title>
+<meta name="description" content="A live 360° intelligence desk for the crude-oil market — prices, fundamentals, positioning, geopolitical risk and cross-checked headlines from around the world." />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Archivo:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -13,18 +13,33 @@
 <body>
 <main class="page">
   <div class="page-in">
-    <p class="eyebrow">Newsroom</p>
-    <div class="news-head">
-      <h1>What the commodity world is saying</h1>
-      <div class="news-count" id="count"></div>
+    <p class="eyebrow">Crude Oil · Command Center</p>
+    <div class="cc-head">
+      <h1>The crude-oil war room</h1>
+      <div class="cc-status" id="status"></div>
     </div>
-    <p class="lede">The sector at a glance — geopolitics, deals, earnings and market moves,
-      sourced live from GDELT and trusted energy &amp; metals desks. We link out to the
-      original, never republish. Filter by market anytime.</p>
-    <div class="filters" id="filters"></div>
-    <div id="feed"></div>
+    <p class="lede">One market, watched from everywhere. Prices, fundamentals, positioning
+      and risk on the left of your eye; on the right, headlines pulled from wires and
+      local sources worldwide, translated, cross-checked across outlets, and ranked so
+      only what moves the barrel survives. <span class="cc-nb">Signals, not investment advice.</span></p>
+
+    <div id="breaking" class="breaking" hidden></div>
+
+    <!-- Price ribbon -->
+    <div id="ribbon" class="ribbon"></div>
+
+    <!-- Command grid: data panels -->
+    <div id="panels" class="cc-grid"></div>
+
+    <!-- News desk -->
+    <div class="cc-deskhead">
+      <h2 class="cc-h2">Intelligence desk</h2>
+      <div class="cc-controls" id="controls"></div>
+    </div>
+    <div id="feed" class="cc-feed"></div>
   </div>
 </main>
+<button id="newtoast" class="newtoast" hidden></button>
 <script src="commodities.js"></script>
 <script src="nav.js"></script>
 <script src="supabase-config.js"></script>

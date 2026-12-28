@@ -24,8 +24,35 @@ def get_connection(*_a, **_k):
     return psycopg2.connect(_dsn(), sslmode="require", connect_timeout=20)
 
 
-def init_db(_conn) -> None:
-    """Schema is created once by supabase_migrate.py — nothing to do here."""
+def init_db(conn) -> None:
+    """Base schema is created by supabase_migrate.py. We additively ensure the
+    newer columns/tables exist here (idempotent, cheap) so an already-provisioned
+    database gains them on the next pipeline run without a manual migration —
+    `create table if not exists` never alters a live table."""
+    cur = conn.cursor()
+    cur.execute("alter table news add column if not exists published_at timestamptz")
+    # Crude-intelligence enrichment: English translation of foreign headlines,
+    # the original language, a geographic region, and a source-credibility tier.
+    cur.execute("alter table news add column if not exists title_en text")
+    cur.execute("alter table news add column if not exists lang text")
+    cur.execute("alter table news add column if not exists region text")
+    cur.execute("alter table news add column if not exists source_tier real")
+    cur.execute("create index if not exists ix_news_published_at "
+                "on news (published_at desc)")
+    # Latest-snapshot board of crude-oil market indicators (one row per metric).
+    cur.execute(
+        "create table if not exists crude_metrics ("
+        "metric text primary key, label text, value double precision, unit text, "
+        "asof timestamptz, prev_value double precision, change_abs double precision, "
+        "change_pct double precision, period text, meta jsonb, source text, "
+        "updated_at timestamptz default now())")
+    # Public read for the browser's anon key (RLS + grant), same as other tables.
+    cur.execute("alter table crude_metrics enable row level security")
+    cur.execute('drop policy if exists "public_read_crude_metrics" on crude_metrics')
+    cur.execute('create policy "public_read_crude_metrics" on crude_metrics '
+                "for select to anon, authenticated using (true)")
+    cur.execute("grant select on crude_metrics to anon, authenticated")
+    conn.commit()
 
 
 def upsert_news(conn, rows: list[dict]) -> int:
@@ -40,18 +67,26 @@ def upsert_news(conn, rows: list[dict]) -> int:
         r["id"], r["title"], r["url"], r.get("source"), r.get("published_date"),
         r.get("snippet"), _tags(r.get("commodities_tags")), r.get("image"),
         r.get("rubric"), _tags(r.get("tickers")), r.get("sentiment"),
+        r.get("published_at"), r.get("title_en"), r.get("lang"), r.get("region"),
+        r.get("source_tier"),
     ) for r in rows]
     cur = conn.cursor()
     execute_values(
         cur,
         "insert into news (id,title,url,source,published_date,snippet,commodities_tags,"
-        "image,rubric,tickers,sentiment) values %s on conflict (url) do update set "
+        "image,rubric,tickers,sentiment,published_at,title_en,lang,region,source_tier) "
+        "values %s on conflict (url) do update set "
         "title=excluded.title, source=excluded.source, "
         "published_date=excluded.published_date, snippet=excluded.snippet, "
         "commodities_tags=excluded.commodities_tags, "
         "image=coalesce(excluded.image, news.image), rubric=excluded.rubric, "
         "tickers=coalesce(excluded.tickers, news.tickers), "
-        "sentiment=coalesce(excluded.sentiment, news.sentiment)",
+        "sentiment=coalesce(excluded.sentiment, news.sentiment), "
+        "published_at=coalesce(excluded.published_at, news.published_at), "
+        "title_en=coalesce(excluded.title_en, news.title_en), "
+        "lang=coalesce(excluded.lang, news.lang), "
+        "region=coalesce(excluded.region, news.region), "
+        "source_tier=coalesce(excluded.source_tier, news.source_tier)",
         vals, page_size=500)
     conn.commit()
     return len(rows)
@@ -59,9 +94,38 @@ def upsert_news(conn, rows: list[dict]) -> int:
 
 def prune_news(conn, days: int = 30) -> int:
     cur = conn.cursor()
-    cur.execute("delete from news where published_date < (current_date - %s::int)", (days,))
+    # Drop anything older than the window, plus undated rows: without a date they
+    # can't sit on the timeline and otherwise linger at the tail of the feed.
+    cur.execute(
+        "delete from news where published_date < (current_date - %s::int) "
+        "or published_date is null", (days,))
     conn.commit()
     return cur.rowcount
+
+
+def upsert_crude_metrics(conn, rows: list[dict]) -> int:
+    """Latest snapshot per crude-oil indicator (price, stocks, positioning …)."""
+    if not rows:
+        return 0
+    vals = [(
+        r["metric"], r.get("label"), r.get("value"), r.get("unit"), r.get("asof"),
+        r.get("prev_value"), r.get("change_abs"), r.get("change_pct"),
+        r.get("period"), Json(r["meta"]) if r.get("meta") is not None else None,
+        r.get("source"),
+    ) for r in rows]
+    cur = conn.cursor()
+    execute_values(
+        cur,
+        "insert into crude_metrics (metric,label,value,unit,asof,prev_value,"
+        "change_abs,change_pct,period,meta,source) values %s "
+        "on conflict (metric) do update set label=excluded.label, value=excluded.value, "
+        "unit=excluded.unit, asof=excluded.asof, prev_value=excluded.prev_value, "
+        "change_abs=excluded.change_abs, change_pct=excluded.change_pct, "
+        "period=excluded.period, meta=excluded.meta, source=excluded.source, "
+        "updated_at=now()",
+        vals, page_size=200)
+    conn.commit()
+    return len(rows)
 
 
 def upsert_prices(conn, rows: list[dict]) -> int:
