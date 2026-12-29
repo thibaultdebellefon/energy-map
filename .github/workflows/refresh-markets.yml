@@ -1,0 +1,51 @@
+name: Refresh markets
+
+# WARM path of the crude command center — market indicators + photo enrichment.
+# The underlying data changes slowly: EIA weekly petroleum status (Wed 10:30 ET),
+# CFTC Commitments of Traders (Fri), Baker Hughes rigs (Fri), EIA STEO (monthly),
+# plus Yahoo intraday REFERENCE prices (WTI/Brent/OVX/forward curve/3-2-1 crack/
+# DXY). None of this needs minute-level refresh — polling faster would only risk
+# 429s from EIA/Yahoo without adding information. Every ~30 min is already far
+# faster than the data moves. Photo enrichment (og:image scraping, capped at 70,
+# slow 12s-per-host tail) rides here too, deliberately OFF the hot news path.
+#
+# TRIGGERING: external scheduler (cron-job.org) calls this via the REST API
+# `workflow_dispatch` every 30 min. The `schedule:` below is a throttle-prone
+# FALLBACK, offset off the top of the hour to dodge GitHub's busiest windows.
+on:
+  schedule:
+    - cron: "13,43 * * * *"   # FALLBACK only (throttled); external pinger is primary
+  workflow_dispatch: {}
+
+concurrency:
+  group: refresh-markets
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      SUPABASE_POOLER_URL: ${{ secrets.SUPABASE_POOLER_URL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install --quiet psycopg2-binary requests
+
+      - name: Fetch CRUDE market indicators → Supabase (EIA/Yahoo/CFTC)
+        continue-on-error: true
+        env:
+          EIA_KEY: ${{ secrets.EIA_KEY }}
+        run: python data-pipeline/fetch_crude_markets.py
+
+      - name: Enrich news photos via og:image (keyless)
+        continue-on-error: true
+        run: python data-pipeline/enrich_news_images.py

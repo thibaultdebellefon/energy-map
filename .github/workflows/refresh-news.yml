@@ -1,17 +1,24 @@
 name: Refresh news
 
-# Near-real-time news ingestion. Runs every 20 minutes: pulls the latest GDELT
-# headlines + curated RSS into Supabase (the frontend reads Supabase live and
-# polls every minute, so new stories surface in the "breaking" strip on their
-# own). Keyless except the Supabase pooler. Idempotent — UNIQUE(url) upsert and
-# 30-day pruning keep the table fresh without duplicates.
+# HOT path of the crude command center — breaking-news ingestion.
+# Pulls the latest crude headlines into Supabase: Google News RSS (36
+# multilingual queries) + 10 curated RSS feeds, translated + credibility-tiered.
+# The frontend reads Supabase live and polls every 60s, so new stories surface
+# on their own. Keyless except the Supabase pooler. Idempotent: UNIQUE(url)
+# upsert + 30-day pruning. Runtime ~30-60s.
 #
-# A tiny keepalive commit (~every 20 days) keeps this scheduled workflow from
-# being auto-disabled by GitHub after 60 days of repository inactivity — the
-# reason ingestion had silently stopped.
+# TRIGGERING — reliability first.
+#   GitHub's built-in `schedule:` cron has NO SLA: it slips 5-90 min and skips
+#   runs under load (observed here: 1 run in 14h on a */20 schedule). So the
+#   PRIMARY trigger is an EXTERNAL scheduler (cron-job.org) that calls this
+#   workflow via the REST API `workflow_dispatch` every 5 min. Dispatch runs
+#   start within seconds and are NOT subject to the schedule throttle.
+#   The `schedule:` block below is a FALLBACK only, for when the pinger is down.
+#
+# A ~20-day keepalive commit prevents the 60-day auto-disable of the schedule.
 on:
   schedule:
-    - cron: "*/20 * * * *"   # every 20 minutes
+    - cron: "*/5 * * * *"    # FALLBACK only (throttled); external pinger is primary
   workflow_dispatch: {}
 
 concurrency:
@@ -24,7 +31,7 @@ permissions:
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 8
     env:
       SUPABASE_POOLER_URL: ${{ secrets.SUPABASE_POOLER_URL }}
     steps:
@@ -38,21 +45,10 @@ jobs:
         run: pip install --quiet psycopg2-binary requests
 
       - name: Fetch CRUDE news → Supabase (global net, translated, tiered)
-        continue-on-error: true
         run: python data-pipeline/fetch_crude_news.py
 
-      - name: Fetch CRUDE market indicators → Supabase (EIA/Yahoo/CFTC)
-        continue-on-error: true
-        env:
-          EIA_KEY: ${{ secrets.EIA_KEY }}
-        run: python data-pipeline/fetch_crude_markets.py
-
-      - name: Enrich news photos via og:image (keyless)
-        continue-on-error: true
-        run: python data-pipeline/enrich_news_images.py
-
-      - name: Keepalive — prevent 60-day cron auto-disable
-        if: github.event_name == 'schedule'
+      - name: Keepalive — prevent 60-day schedule auto-disable
+        if: always()
         run: |
           set -e
           git config user.name  "github-actions[bot]"
@@ -63,6 +59,7 @@ jobs:
             date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/last-heartbeat.txt
             git add .github/last-heartbeat.txt
             git commit -m "chore: keepalive heartbeat [skip ci]"
+            git pull --rebase --autostash
             git push
           else
             echo "Last commit ${age_days}d ago — no heartbeat needed."
