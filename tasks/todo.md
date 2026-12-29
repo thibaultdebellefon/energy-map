@@ -218,3 +218,49 @@ Autonomie totale, recherche web libre, user absent ~2h.
 2. `python data-pipeline/run_all.py --years 2023` (année complète pour valider)
 3. Lire le résumé, traiter les anomalies
 4. Décider stack /app une fois la donnée validée
+
+---
+
+## Session 9 — Fiabilité des crons (refresh haute fréquence, PC éteint)
+
+### Diagnostic (réalité vérifiée)
+- GitHub `schedule:` cron = AUCUN SLA. Observé : 1 run en ~14h sur un `*/20`.
+  Glisse 5-90 min, saute des runs. Minimum = `*/5` (`* * * * *` ne fire jamais).
+- Google News RSS : rafraîchi ~30 min côté Google (sauf WebSub). Interroger
+  plus vite que ~5 min n'ajoute presque rien + risque 429.
+- Sources marché : EIA hebdo, CFTC hebdo, Baker Hughes hebdo, STEO mensuel ;
+  seuls les prix Yahoo bougent en continu (niveaux de référence). → 30 min OK.
+
+### Fait (côté repo, livré + vérifié)
+- Split en 2 workflows :
+  - `.github/workflows/refresh-news.yml` — CHAUD, news seules, `workflow_dispatch`
+    + fallback `schedule */5`. Keepalive 20j (if: always). Runtime ~30-60s.
+  - `.github/workflows/refresh-markets.yml` — TIÈDE, marché + images,
+    `workflow_dispatch` + fallback `schedule 13,43 * * * *`.
+- Déclencheur conçu pour être EXTERNE (contourne le scheduler poussif de GitHub).
+- Testé via `gh workflow run` (= même endpoint /dispatches) : les 2 runs
+  démarrent en ~2s, finissent success ; crude_metrics 20 indicateurs
+  updated_at à l'heure du run, news écrites fraîches. Commit 7519783.
+
+### À FAIRE PAR THIBAULT (le maillon externe — je ne crée pas de compte/token)
+1. **GitHub → Settings → Developer settings → Fine-grained PAT** :
+   - Repository access : *Only select repositories* → `energy-map`
+   - Permissions : *Repository* → **Actions = Read and write** (Metadata auto)
+   - Expiration au choix (prévoir rotation). Copier le token `github_pat_...`
+2. **cron-job.org** (gratuit) → créer 2 cronjobs :
+   - **news** : POST
+     `https://api.github.com/repos/thibaultdebellefon/energy-map/actions/workflows/refresh-news.yml/dispatches`
+     body `{"ref":"main"}` · toutes les **5 min**
+   - **markets** : POST
+     `.../workflows/refresh-markets.yml/dispatches`
+     body `{"ref":"main"}` · toutes les **30 min**
+   - Headers (les 2) :
+     `Authorization: Bearer <PAT>` ·
+     `Accept: application/vnd.github+json` ·
+     `X-GitHub-Api-Version: 2022-11-28` · `Content-Type: application/json`
+   - Succès attendu = **HTTP 204**. cron-job.org notifie si échec.
+3. Me dire quand c'est en place → je vérifie que les runs `workflow_dispatch`
+   tombent bien toutes les 5/30 min et j'ajuste si besoin.
+
+Note sécurité : PAT = ton token, 1 seul repo, Actions uniquement, révocable à
+tout moment. Aucune donnée perso. Il ne sert qu'à déclencher tes workflows.
