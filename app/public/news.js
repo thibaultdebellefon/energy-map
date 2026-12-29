@@ -313,8 +313,16 @@
     const dec = o.dec == null ? 0 : o.dec;
     const delta = (m.change_abs != null)
       ? `<span class="cs-d">${signed(m.change_abs, dec)} wk</span>` : "";
+    // 5-yr seasonal deviation: below normal = tight (green), above = loose (red)
+    let season = "";
+    const sd = m.meta && m.meta.vs5yr;
+    if (o.stock && sd && sd.dev_pct != null) {
+      const scls = sd.dev_pct < -0.3 ? "up" : sd.dev_pct > 0.3 ? "down" : "flat";
+      season = `<span class="cs-season ${scls}" title="vs 5-year seasonal average">` +
+        `5y ${signed(sd.dev_pct, 1)}%</span>`;
+    }
     return `<div class="cc-stat"><span class="cs-l">${esc(m.label || o.label)}${tag}</span>` +
-      `<span class="cs-v">${fmt(m.value, dec)}<span class="cs-u">${esc(m.unit || "")}</span>${delta}</span></div>`;
+      `<span class="cs-v">${fmt(m.value, dec)}<span class="cs-u">${esc(m.unit || "")}</span>${delta}${season}</span></div>`;
   }
 
   function panelFundamentals() {
@@ -324,11 +332,13 @@
       `<span class="cc-src">EIA · weekly</span></div>` +
       statRow("us_crude_stocks", { stock: true, dec: 0 }) +
       statRow("cushing", { stock: true, dec: 0 }) +
+      statRow("gasoline_stocks", { stock: true, dec: 0 }) +
+      statRow("distillate_stocks", { stock: true, dec: 0 }) +
       statRow("us_production", { dec: 0 }) +
       statRow("refinery_util", { dec: 1 }) +
       statRow("us_crude_imports", { dec: 0 }) +
       statRow("us_crude_exports", { dec: 0 }) +
-      statRow("spr", { dec: 0 }) +
+      statRow("spr", { stock: true, dec: 0 }) +
       `</section>`;
   }
 

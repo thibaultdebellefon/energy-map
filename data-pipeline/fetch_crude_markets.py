@@ -180,7 +180,33 @@ def _eia_series(sid: str, key: str):
     return clean or None
 
 
-def _eia_metric(metric, label, sid, unit, key, prefer_month=None):
+def _seasonal_dev(series, period):
+    """% deviation of the latest value vs the same calendar week averaged over the
+    prior 5 years — the classic 'tight vs loose relative to normal' stock read."""
+    try:
+        from datetime import date
+        import statistics
+        ly, lm, ld = map(int, period.split("-"))
+        latest = next(v for p, v in reversed(series) if p == period)
+        doy = date(ly, lm, ld).timetuple().tm_yday
+        peers = []
+        for p, v in series:
+            y, m, d = map(int, p.split("-"))
+            if y >= ly or ly - y > 5:
+                continue
+            if abs(date(y, m, d).timetuple().tm_yday - doy) <= 7:
+                peers.append(v)
+        if len(peers) < 3:
+            return None
+        avg = statistics.mean(peers)
+        if not avg:
+            return None
+        return {"avg5yr": round(avg, 0), "dev_pct": round(100.0 * (latest - avg) / avg, 1)}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _eia_metric(metric, label, sid, unit, key, prefer_month=None, seasonal=False):
     s = _eia_series(sid, key)
     if not s or len(s) < 2:
         return None
@@ -193,11 +219,15 @@ def _eia_metric(metric, label, sid, unit, key, prefer_month=None):
                 idx = i
                 break
     value, prev = s[idx][1], s[idx - 1][1]
+    meta = {"series": [[p, round(v, 1)] for p, v in s[max(0, idx - 59):idx + 1]]}
+    if seasonal:
+        sd = _seasonal_dev(s, s[idx][0])
+        if sd:
+            meta["vs5yr"] = sd
     return {"metric": metric, "label": label, "value": round(value, 1),
             "prev_value": round(prev, 1), "change_abs": round(value - prev, 1),
             "change_pct": _pct(value, prev), "unit": unit, "asof": NOW,
-            "period": s[idx][0], "source": "EIA",
-            "meta": {"series": [[p, round(v, 1)] for p, v in s[max(0, idx - 59):idx + 1]]}}
+            "period": s[idx][0], "source": "EIA", "meta": meta}
 
 
 # --------------------------------------------------------------------------- #
@@ -273,6 +303,8 @@ def run() -> dict:
     # EIA weekly fundamentals
     key = config.optional_key("EIA_KEY")
     if key:
+        # stock series get a 5-yr seasonal deviation (tight vs loose vs normal)
+        _SEASONAL = {"us_crude_stocks", "spr", "cushing", "gasoline_stocks", "distillate_stocks"}
         for m, lbl, sid, unit in [
             ("us_crude_stocks", "US crude stocks (ex-SPR)", "PET.WCESTUS1.W", "kbbl"),
             ("spr", "Strategic Petroleum Reserve", "PET.WCSSTUS1.W", "kbbl"),
@@ -284,7 +316,7 @@ def run() -> dict:
             ("gasoline_stocks", "US gasoline stocks", "PET.WGTSTUS1.W", "kbbl"),
             ("distillate_stocks", "US distillate stocks", "PET.WDISTUS1.W", "kbbl"),
         ]:
-            r = _eia_metric(m, lbl, sid, unit, key)
+            r = _eia_metric(m, lbl, sid, unit, key, seasonal=(m in _SEASONAL))
             if r:
                 metrics.append(r)
         # STEO world supply / demand balance (monthly, incl. forecast). Anchor on
