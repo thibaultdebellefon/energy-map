@@ -206,7 +206,9 @@ Autonomie totale, recherche web libre, user absent ~2h.
 - [x] Signaux enrichis : courbe (backwardation), crack, dollar inverse
 - [x] QA headless desktop + mobile (ribbon 5 tuiles, 7 panneaux, 4 catalysts, 6 chokes),
       0 erreur console ; données écrites en base en direct
-- [ ] Push + lessons/mémoire (en cours)
+- [x] Vague 2 : déviation saisonnière 5 ans sur les stocks EIA (serré/ample vs normal)
+      + stocks produits (essence/distillat) affichés dans fondamentaux
+- [x] Push (773659a, 3a19d5b) + lessons + mémoire à jour
 
 ## À NE PAS FAIRE (rappel)
 - Pas d'auth / déploiement
