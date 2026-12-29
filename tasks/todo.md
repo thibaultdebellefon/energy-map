@@ -165,6 +165,49 @@ Contrainte : écriture DB bloquée en local par la sécurité → TOUTE ingestio
 - [ ] (reste, besoin de ton retour) merge du doublon SPR cluster ; éventuels ajustements
       de pondération du scoring selon ce que TU juges pertinent à l'usage
 
+## Session 8 — Fine-tuning métier : la page vue par un operator/trader crude (2026-12-29, autonomie ~2h)
+
+Mission (user) : me mettre dans la peau d'un operator/trader crude, analyser son
+quotidien et ce qui crée de la valeur, étudier comment Bloomberg + sites de niche
+reconnus répondent à ces besoins, puis traduire en améliorations CONCRÈTES sur /news.
+Autonomie totale, recherche web libre, user absent ~2h.
+
+### Phase 1 — Profil utilisateur (operator/trader crude)
+- [ ] Journée type, décisions, horizons (intraday / jour / semaine), KPI suivis
+- [ ] Quelles infos font bouger le baril et dans quel ordre de priorité
+- [ ] "Jobs to be done" : ce qu'il veut faire en 5 secondes sur un écran de veille
+
+### Phase 2 — Analyse concurrentielle (comment ils répondent)
+- [ ] Bloomberg (Terminal/commodities), Reuters/LSEG, Argus, Platts/S&P GCI
+- [ ] Niche : OilPrice, Vortexa, Kpler, TankerTrackers, Energy Intelligence, OIES
+- [ ] Ce qu'ils mettent en avant, structure d'écran, hiérarchie, codes visuels
+
+### Phase 1/2 — Constats clés (recherche web)
+- Le rituel du desk tourne autour des PUBLICATIONS datées : EIA mer. 10:30 ET
+  (API mar. 16:30 la veille pose le consensus), Baker Hughes ven. 13:00, CFTC CoT
+  ven. 15:30, + mensuels OPEC MOMR / IEA OMR / EIA STEO. → "event risk" = besoin #1.
+- Lecture de la TENSION PHYSIQUE : structure de courbe (backwardation/contango,
+  spread prompt M1-M2) et stocks produits (essence/distillat), pas que le brut.
+- MARGE DE RAFFINAGE (crack 3-2-1) = tirage de la demande produits.
+- Flat price vs spreads : flat price = vue des money managers, spreads = physique.
+- DOLLAR (DXY) : brut libellé en USD, corrélation inverse.
+- CHOKEPOINTS physiques (Hormuz, Mandeb/Red Sea, Suez, Malacca) = risque de flux.
+- Concurrents : Bloomberg (courbe CCRV, OVX), Kpler/Vortexa (flux tankers, floating
+  storage), Argus/Platts (forward curves, assessments). Tous mettent la STRUCTURE
+  et les FLUX au centre, pas juste des titres.
+
+### Phase 3/4 — Outputs livrés (tout gratuit/keyless, vérifié headless 0 erreur)
+- [x] fetch_crude_markets : +term_structure (courbe WTI 12 mois, backwardation/contango,
+      filtre contrats expirés), +crack_321 (RBOB/HO/WTI), +dxy (DX-Y.NYB) → 20 métriques
+- [x] Ribbon : ajout tuile Dollar (DXY)
+- [x] Panneau "Market structure" : courbe forward + lecture tension + crack spread
+- [x] Bandeau "Next catalysts" : comptes à rebours ET (API/EIA/Rigs/CFTC) DST-safe + mensuels
+- [x] Panneau "Chokepoint watch" : Hormuz/Mandeb/Suez/Turkish/Malacca/Panama, statut 96h
+- [x] Signaux enrichis : courbe (backwardation), crack, dollar inverse
+- [x] QA headless desktop + mobile (ribbon 5 tuiles, 7 panneaux, 4 catalysts, 6 chokes),
+      0 erreur console ; données écrites en base en direct
+- [ ] Push + lessons/mémoire (en cours)
+
 ## À NE PAS FAIRE (rappel)
 - Pas d'auth / déploiement
 

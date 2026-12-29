@@ -75,6 +75,82 @@ def _yahoo_metric(metric, label, symbol, unit):
             "meta": {"series": pts[-60:]}}
 
 
+def _yahoo_last(symbol: str):
+    """Latest close for one symbol (for building the forward curve)."""
+    r = _yahoo(symbol, rng="5d")
+    if not r:
+        return None
+    meta = r.get("meta") or {}
+    if meta.get("regularMarketPrice") is not None:
+        return float(meta["regularMarketPrice"])
+    closes = [c for c in (((r.get("indicators") or {}).get("quote") or [{}])[0]
+                          .get("close") or []) if c is not None]
+    return float(closes[-1]) if closes else None
+
+
+# WTI (NYMEX CL) delivery-month codes. Front contract rolls ~20th of prior month.
+_MONTH_CODE = "FGHJKMNQUVXZ"   # Jan..Dec
+_MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+               "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _term_structure():
+    """WTI forward curve from the next ~12 dated monthly contracts.
+
+    Reads tightness the way a desk does: front > deferred = backwardation
+    (tight/bullish physical), front < deferred = contango (loose/bearish).
+    Stores the prompt (M1-M2) spread as the headline and the full curve in meta.
+    """
+    now = datetime.now(timezone.utc)
+    today = now.date()
+    y, m = now.year, now.month
+    curve = []
+    # Start at the current month; skip any contract already past expiry (a CL
+    # contract stops trading ~3 business days before the 25th of the PRIOR month;
+    # we approximate with the 20th). This drops stale expired fronts so M1 is the
+    # true live front, regardless of Yahoo returning a last-settle for dead legs.
+    for _ in range(16):
+        py, pm = (y, m - 1) if m > 1 else (y - 1, 12)
+        expiry = datetime(py, pm, 20, tzinfo=timezone.utc).date()
+        if expiry > today:
+            sym = f"CL{_MONTH_CODE[m - 1]}{y % 100:02d}.NYM"
+            px = _yahoo_last(sym)
+            if px is not None:
+                curve.append([f"{_MONTH_ABBR[m - 1]} '{y % 100:02d}", round(px, 2)])
+        m += 1
+        if m > 12:
+            m, y = 1, y + 1
+        if len(curve) >= 12:
+            break
+    if len(curve) < 3:
+        return None
+    m1, m2 = curve[0][1], curve[1][1]
+    prompt = round(m1 - m2, 2)                     # + = backwardation
+    m1_m12 = round(m1 - curve[-1][1], 2)
+    shape = "Backwardation" if prompt > 0.02 else ("Contango" if prompt < -0.02 else "Flat")
+    return {"metric": "term_structure", "label": "WTI forward curve (M1−M2)",
+            "value": prompt, "unit": "$/bbl", "asof": NOW,
+            "period": curve[0][0], "source": "Yahoo Finance / NYMEX",
+            "meta": {"shape": shape, "m1_m12": m1_m12, "front": m1, "curve": curve}}
+
+
+def _crack_321(wti_value):
+    """3-2-1 crack spread ($/bbl): refining margin a desk watches for demand pull.
+    3 bbl WTI -> 2 bbl gasoline (RBOB) + 1 bbl distillate (heating oil).
+    RBOB/HO quote in $/gal; x42 to $/bbl."""
+    if wti_value is None:
+        return None
+    rbob = _yahoo_last("RB=F")   # $/gal
+    ho = _yahoo_last("HO=F")     # $/gal
+    if rbob is None or ho is None:
+        return None
+    crack = round((2 * rbob + ho) * 42.0 / 3.0 - wti_value, 2)
+    return {"metric": "crack_321", "label": "3-2-1 crack spread", "value": crack,
+            "unit": "$/bbl", "asof": NOW, "period": NOW[:10],
+            "source": "Yahoo Finance / NYMEX",
+            "meta": {"rbob": round(rbob, 4), "heating_oil": round(ho, 4)}}
+
+
 # --------------------------------------------------------------------------- #
 #  EIA v2 — weekly petroleum fundamentals                                     #
 # --------------------------------------------------------------------------- #
@@ -178,6 +254,21 @@ def run() -> dict:
         metrics.append({"metric": "brent_wti_spread", "label": "Brent–WTI spread",
                         "value": spread, "unit": "$/bbl", "asof": NOW,
                         "source": "Yahoo Finance"})
+
+    # US dollar index (crude is priced in USD; strong USD is a headwind)
+    dxy = _yahoo_metric("dxy", "US Dollar Index (DXY)", "DX-Y.NYB", "index")
+    if dxy:
+        metrics.append(dxy)
+
+    # Forward curve shape (backwardation / contango) — a core morning read
+    ts = _term_structure()
+    if ts:
+        metrics.append(ts)
+
+    # 3-2-1 crack spread (refining margin → product demand pull)
+    crack = _crack_321(wti["value"] if wti else None)
+    if crack:
+        metrics.append(crack)
 
     # EIA weekly fundamentals
     key = config.optional_key("EIA_KEY")

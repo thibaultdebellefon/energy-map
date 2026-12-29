@@ -788,7 +788,7 @@ body.has-nav #app { height: calc(100vh - var(--nav-h)); }
 .cc-sync { color: var(--faint); }
 
 /* ---- price ribbon ---- */
-.ribbon { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+.ribbon { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px;
   margin: 22px 0 8px; }
 .rb-tile { position: relative; border: 1px solid var(--border-2); border-radius: var(--r-sm);
   background: var(--panel); box-shadow: var(--shadow-sm); padding: 13px 14px 10px;
@@ -912,9 +912,57 @@ body.has-nav #app { height: calc(100vh - var(--nav-h)); }
 .cc-empty { grid-column: 1 / -1; text-align: center; color: var(--muted); padding: 50px 0;
   font-family: var(--mono); font-size: 13px; }
 
+/* ---- catalyst calendar (event-risk strip) ---- */
+.catbar { border: 1px solid var(--border-2); border-radius: var(--r-sm);
+  background: var(--bg-2); padding: 10px 14px; margin: 10px 0 2px; }
+.cat-lead { font-family: var(--mono); font-size: 9.5px; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.cat-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.cat-item { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-sm); }
+.cat-item.next { border-color: var(--oil); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oil) 45%, #fff); }
+.cat-tag { font-family: var(--mono); font-size: 9px; letter-spacing: .1em; text-transform: uppercase;
+  color: var(--oil); font-weight: 700; }
+.cat-name { font-size: 12px; font-weight: 600; line-height: 1.2; }
+.cat-when { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+.cat-cd { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--ink);
+  font-variant-numeric: tabular-nums; }
+.cat-item.next .cat-cd { color: var(--oil); }
+.cat-month { font-family: var(--mono); font-size: 10px; color: var(--faint); margin-top: 8px; letter-spacing: .02em; }
+
+/* ---- market structure (forward curve + crack) ---- */
+.cc-curvewrap { margin: 2px 0 2px; }
+.cc-curvetop { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.cv-shape { font-family: var(--disp); font-size: 15px; letter-spacing: -.01em; }
+.cv-shape.up { color: var(--up); } .cv-shape.down { color: var(--down); } .cv-shape.flat { color: var(--muted); }
+.cv-sp { font-family: var(--mono); font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cc-curve { width: 100%; height: 54px; display: block; }
+.cc-curvex { display: flex; justify-content: space-between; font-family: var(--mono);
+  font-size: 10px; color: var(--faint); margin-top: 2px; }
+.cc-curveread { font-size: 11.5px; line-height: 1.35; color: var(--muted); margin-top: 7px;
+  padding-top: 7px; border-top: 1px solid var(--border); }
+.cc-crack { margin-top: 8px; }
+.cc-crack .cs-v.up { color: var(--up); } .cc-crack .cs-v.down { color: var(--down); }
+.cs-sub { font-family: var(--mono); font-size: 9px; letter-spacing: .05em; text-transform: uppercase;
+  color: var(--faint); margin-left: 7px; }
+
+/* ---- chokepoint watch ---- */
+.ck-row { display: flex; align-items: center; gap: 9px; text-decoration: none; color: var(--ink);
+  padding: 8px 0; border-bottom: 1px solid var(--border); }
+.cc-choke .ck-row:last-child { border-bottom: none; }
+a.ck-row:hover .ck-n { text-decoration: underline; }
+.ck-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--faint); }
+.ck-dot.watch { background: var(--oil); }
+.ck-dot.hot { background: var(--down); box-shadow: 0 0 0 3px rgba(206,58,58,.16); }
+.ck-n { font-size: 12.5px; font-weight: 500; }
+.ck-c { margin-left: auto; font-family: var(--mono); font-size: 10.5px; color: var(--faint);
+  text-transform: uppercase; letter-spacing: .04em; }
+.ck-c.watch { color: var(--oil); } .ck-c.hot { color: var(--down); font-weight: 700; }
+
 @media (max-width: 860px) {
   .ribbon { grid-template-columns: repeat(2, 1fr); }
   .cc-grid { grid-template-columns: 1fr; }
   .cc-risk, .cc-signals { grid-column: auto; }
   .cc-feed { grid-template-columns: 1fr; }
+  .cat-row { grid-template-columns: repeat(2, 1fr); }
 }

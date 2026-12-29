@@ -226,13 +226,77 @@
       `</div>`;
   }
 
+  // ====================================================================== //
+  //  Catalyst calendar — recurring data releases that move the barrel      //
+  // ====================================================================== //
+  // Build a real instant from an America/New_York wall-clock time (DST-safe).
+  function etInstant(y, mo, d, hh, mm) {
+    const guess = new Date(Date.UTC(y, mo, d, hh, mm));
+    const asET = new Date(guess.toLocaleString("en-US", { timeZone: "America/New_York" }));
+    const asUTC = new Date(guess.toLocaleString("en-US", { timeZone: "UTC" }));
+    return new Date(guess.getTime() + (asUTC.getTime() - asET.getTime()));
+  }
+  const _DOW = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  function nextET(targetDow, hh, mm) {
+    const now = Date.now();
+    for (let i = 0; i < 14; i++) {
+      const probe = new Date(now + i * 86400000);
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York", year: "numeric", month: "2-digit",
+        day: "2-digit", weekday: "short",
+      }).formatToParts(probe);
+      const g = (t) => parts.find((p) => p.type === t).value;
+      if (_DOW[g("weekday")] !== targetDow) continue;
+      const inst = etInstant(+g("year"), +g("month") - 1, +g("day"), hh, mm);
+      if (inst.getTime() > now) return inst;
+    }
+    return null;
+  }
+  // dow, HH, MM (ET), short label, what it tells the desk
+  const CATALYSTS = [
+    [2, 16, 30, "API inventories", "API"],
+    [3, 10, 30, "EIA petroleum status", "EIA"],
+    [5, 13, 0, "Baker Hughes rig count", "Rigs"],
+    [5, 15, 30, "CFTC positioning (CoT)", "CFTC"],
+  ];
+  function untilTxt(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const h = Math.floor(s / 3600), d = Math.floor(h / 24);
+    if (s < 3600) return "in " + Math.max(1, Math.floor(s / 60)) + "m";
+    if (h < 24) return "in " + h + "h";
+    if (d === 1) return "tomorrow";
+    return "in " + d + "d";
+  }
+  function renderCatalysts() {
+    const el = $("catalysts"); if (!el) return;
+    const now = Date.now();
+    const items = CATALYSTS.map(([dow, hh, mm, name, tag]) => {
+      const t = nextET(dow, hh, mm);
+      return t ? { name, tag, t, ms: t.getTime() - now } : null;
+    }).filter(Boolean).sort((a, b) => a.ms - b.ms);
+    if (!items.length) { el.hidden = true; return; }
+    const when = (t) => t.toLocaleString("en-US", {
+      timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "2-digit",
+    }) + " ET";
+    const cells = items.map((it, i) =>
+      `<div class="cat-item${i === 0 ? " next" : ""}">` +
+      `<span class="cat-tag">${esc(it.tag)}</span>` +
+      `<span class="cat-name">${esc(it.name)}</span>` +
+      `<span class="cat-when">${esc(when(it.t))}</span>` +
+      `<span class="cat-cd">${esc(untilTxt(it.ms))}</span></div>`).join("");
+    el.innerHTML = `<div class="cat-lead">Next catalysts</div><div class="cat-row">${cells}</div>` +
+      `<div class="cat-month">Monthly reports: OPEC MOMR &amp; IEA OMR ~mid-month · EIA STEO ~2nd week</div>`;
+    el.hidden = false;
+  }
+
   function renderRibbon() {
     const el = $("ribbon"); if (!el) return;
     el.innerHTML =
       ribbonTile("wti", "WTI crude") +
       ribbonTile("brent", "Brent crude") +
       ribbonTile("brent_wti_spread", "Brent–WTI") +
-      ribbonTile("ovx", "Crude vol (OVX)");
+      ribbonTile("ovx", "Crude vol (OVX)") +
+      ribbonTile("dxy", "US Dollar (DXY)");
   }
 
   // stat row with week-on-week delta (factual; no up/down value judgement)
@@ -291,6 +355,55 @@
       bar + `<div class="cc-balv ${bcls}">${esc(btxt)}</div></section>`;
   }
 
+  // Forward curve as a small sloped line with front/back price endpoints.
+  function curveSvg(curve) {
+    const v = (curve || []).map((d) => d[1]).filter((x) => x != null);
+    if (v.length < 3) return "";
+    const w = 220, h = 54, pad = 6;
+    const mn = Math.min(...v), mx = Math.max(...v), rng = (mx - mn) || 1;
+    const step = (w - 2 * pad) / (v.length - 1);
+    const xy = v.map((y, i) => [pad + i * step,
+      pad + (h - 2 * pad) * (1 - (y - mn) / rng)]);
+    const d = xy.map((p, i) => `${i ? "L" : "M"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join("");
+    const dots = `<circle cx="${xy[0][0].toFixed(1)}" cy="${xy[0][1].toFixed(1)}" r="2.6" fill="${CRUDE}"/>` +
+      `<circle cx="${xy[xy.length - 1][0].toFixed(1)}" cy="${xy[xy.length - 1][1].toFixed(1)}" r="2.6" fill="#8A8A8A"/>`;
+    return `<svg class="cc-curve" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">` +
+      `<path d="${d}" fill="none" stroke="${CRUDE}" stroke-width="1.8" stroke-linejoin="round"/>` +
+      dots + `</svg>`;
+  }
+
+  function panelStructure() {
+    const ts = metrics.term_structure, cr = metrics.crack_321;
+    if (!ts && !cr) return "";
+    let body = "";
+    if (ts && ts.meta && ts.meta.curve) {
+      const shape = ts.meta.shape || (ts.value > 0 ? "Backwardation" : "Contango");
+      const back = ts.value > 0.02, cont = ts.value < -0.02;
+      const cls = back ? "up" : cont ? "down" : "flat";
+      const read = back ? "Prompt bid over deferred — tight physical market"
+        : cont ? "Deferred over prompt — ample supply, storage favoured"
+          : "Flat curve — balanced prompt market";
+      const curve = ts.meta.curve;
+      const first = curve[0], last = curve[curve.length - 1];
+      body += `<div class="cc-curvewrap">` +
+        `<div class="cc-curvetop"><span class="cv-shape ${cls}">${esc(shape)}</span>` +
+        `<span class="cv-sp">M1−M2 ${signed(ts.value, 2)} · M1−M12 ${signed(ts.meta.m1_m12, 2)}</span></div>` +
+        curveSvg(curve) +
+        `<div class="cc-curvex"><span>${esc(first[0])} · ${fmt(first[1], 2)}</span>` +
+        `<span>${esc(last[0])} · ${fmt(last[1], 2)}</span></div>` +
+        `<div class="cc-curveread ${cls}">${esc(read)}</div></div>`;
+    }
+    if (cr) {
+      const good = cr.value >= 25, weak = cr.value < 12;
+      const cls = good ? "up" : weak ? "down" : "flat";
+      body += `<div class="cc-stat cc-crack"><span class="cs-l">3-2-1 crack spread` +
+        `<span class="cs-sub">refining margin</span></span>` +
+        `<span class="cs-v ${cls}">${fmt(cr.value, 1)}<span class="cs-u">$/bbl</span></span></div>`;
+    }
+    return `<section class="cc-card"><div class="cc-ch"><h3>Market structure</h3>` +
+      `<span class="cc-src">NYMEX · live</span></div>${body}</section>`;
+  }
+
   function panelPositioning() {
     const m = metrics.cot_mm_net;
     if (!m) return "";
@@ -320,6 +433,12 @@
       add(clamp((30 - metrics.ovx.value) / 20, -1, 1), 0.5, "Volatility (OVX)");
     if (metrics.balance && metrics.balance.value != null)
       add(clamp(-metrics.balance.value / 2, -1, 1), 0.8, "Supply/demand balance");
+    if (metrics.term_structure && metrics.term_structure.value != null)
+      add(clamp(metrics.term_structure.value / 1.2, -1, 1), 0.9, "Forward curve (backwardation)");
+    if (metrics.crack_321 && metrics.crack_321.value != null)
+      add(clamp((metrics.crack_321.value - 18) / 14, -1, 1), 0.6, "Refining margin (crack)");
+    if (metrics.dxy && metrics.dxy.change_pct != null)
+      add(clamp(-metrics.dxy.change_pct / 0.8, -1, 1), 0.4, "US dollar (inverse)");
     if (!n) return "";
     const bias = score / n;
     const label = bias > 0.18 ? "Bullish lean" : bias < -0.18 ? "Bearish lean" : "Neutral";
@@ -350,10 +469,39 @@
       `<span class="cc-src">live · cross-checked</span></div>${items}</section>`;
   }
 
+  // Chokepoint watch — the maritime arteries a crude desk watches for flow risk.
+  const CHOKES = [
+    ["Hormuz", /hormuz/i],
+    ["Red Sea / Mandeb", /red sea|bab-?el-?mandeb|\bmandeb\b|houthi/i],
+    ["Suez Canal", /suez/i],
+    ["Turkish Straits", /bos+p(h)?orus|turkish strait|dardanelles|istanbul strait/i],
+    ["Malacca", /malacca/i],
+    ["Panama Canal", /panama canal/i],
+  ];
+  function panelChokepoints() {
+    const now = Date.now();
+    const recent = articles.filter((a) => a.at && now - new Date(a.at).getTime() < 96 * 3600e3);
+    const rows = CHOKES.map(([name, re]) => {
+      const hits = recent.filter((a) => re.test((a.title_en || a.title || "") + " " + (a.title || "")));
+      hits.sort((x, y) => (y._cred + y._rec + y._imp) - (x._cred + x._rec + x._imp));
+      const n = hits.length;
+      const hot = n >= 3 || hits.some((h) => h._risk);
+      const st = n === 0 ? "quiet" : hot ? "hot" : "watch";
+      const top = hits[0];
+      const inner = `<span class="ck-dot ${st}"></span><span class="ck-n">${esc(name)}</span>` +
+        `<span class="ck-c ${st}">${n === 0 ? "quiet" : (n + (hot ? " ⚑" : ""))}</span>`;
+      return top
+        ? `<a class="ck-row" href="${esc(safeUrl(top.url))}" target="_blank" rel="noopener" title="${esc(top.title_en || top.title)}">${inner}</a>`
+        : `<div class="ck-row">${inner}</div>`;
+    }).join("");
+    return `<section class="cc-card cc-choke"><div class="cc-ch"><h3>Chokepoint watch</h3>` +
+      `<span class="cc-src">flow risk · 96h</span></div>${rows}</section>`;
+  }
+
   function renderPanels() {
     const el = $("panels"); if (!el) return;
-    el.innerHTML = panelSignals() + panelFundamentals() + panelBalance() +
-      panelPositioning() + panelRisk();
+    el.innerHTML = panelSignals() + panelStructure() + panelFundamentals() +
+      panelBalance() + panelPositioning() + panelChokepoints() + panelRisk();
   }
 
   // ====================================================================== //
@@ -448,7 +596,7 @@
   //  Orchestration + live polling                                          //
   // ====================================================================== //
   function renderAll() {
-    renderStatus(); renderRibbon(); renderBreaking(); renderPanels();
+    renderStatus(); renderRibbon(); renderCatalysts(); renderBreaking(); renderPanels();
     renderControls(); renderFeed();
   }
 
@@ -478,7 +626,7 @@
   function startTimers() {
     clearInterval(pollTimer); clearInterval(tickTimer);
     pollTimer = setInterval(() => { if (!document.hidden) poll(); }, POLL_MS);
-    tickTimer = setInterval(() => { renderBreaking(); renderStatus(); }, 60000);
+    tickTimer = setInterval(() => { renderBreaking(); renderStatus(); renderCatalysts(); }, 60000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
   }
 
